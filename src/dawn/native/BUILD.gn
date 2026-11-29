@@ -982,6 +982,8 @@ source_set("sources") {
       "vulkan/SamplerVk.h",
       "vulkan/ShaderModuleVk.cpp",
       "vulkan/ShaderModuleVk.h",
+      "vulkan/SpirvOptimizerVk.cpp",
+      "vulkan/SpirvOptimizerVk.h",
       "vulkan/SharedFenceVk.cpp",
       "vulkan/SharedFenceVk.h",
       "vulkan/SharedTextureMemoryVk.cpp",

@@ -58,6 +58,7 @@
 #include "src/dawn/native/vulkan/ImmediatesLayoutVk.h"
 #include "src/dawn/native/vulkan/PhysicalDeviceVk.h"
 #include "src/dawn/native/vulkan/PipelineLayoutVk.h"
+#include "src/dawn/native/vulkan/SpirvOptimizerVk.h"
 #include "src/dawn/native/vulkan/UtilsVulkan.h"
 #include "src/dawn/native/vulkan/VulkanError.h"
 #include "src/dawn/platform/metrics/HistogramMacros.h"
@@ -120,6 +121,7 @@ ShaderModule::~ShaderModule() = default;
     X(bool, usesSubgroupMatrix)                                                      \
     X(std::vector<SubgroupMatrixConfig>, subgroupMatrixConfig)                       \
     X(tint::spirv::writer::Options, tintOptions)                                     \
+    X(bool, optimizeSpirv)                                                           \
     X(UnsafeUnserializedValue<dawn::platform::Platform*>, platform)
 
 DAWN_MAKE_CACHE_REQUEST(SpirvCompilationRequest, SPIRV_COMPILATION_REQUEST_MEMBERS);
@@ -309,6 +311,7 @@ ResultOrUnknownError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpi
     req.tintOptions.spirv_version = GetDevice()->IsToggleEnabled(Toggle::UseSpirv14)
                                         ? tint::spirv::writer::SpvVersion::kSpv14
                                         : tint::spirv::writer::SpvVersion::kSpv13;
+    req.optimizeSpirv = GetDevice()->IsToggleEnabled(Toggle::VulkanOptimizeSpirv);
     req.tintOptions.disable_integer_range_analysis =
         !GetDevice()->IsToggleEnabled(Toggle::EnableIntegerRangeAnalysisInRobustness);
 
@@ -506,6 +509,12 @@ ResultOrUnknownError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpi
                                     tintResult->workgroup_info.z};
             result.explicitSubgroupSize = tintResult->workgroup_info.subgroup_size;
             result.spirv = std::move(tintResult.Get().spirv);
+            if (r.optimizeSpirv) {
+                SCOPED_DAWN_HISTOGRAM_TIMER_MICROS(r.platform.UnsafeGetValue(),
+                                                   "ShaderModuleOptimizeSPIRV");
+                const SpirvOptimizer optimizer(r.tintOptions.spirv_version);
+                optimizer.Optimize(&result.spirv);
+            }
             return result;
         },
         "Vulkan.CompileShaderToSPIRV");
