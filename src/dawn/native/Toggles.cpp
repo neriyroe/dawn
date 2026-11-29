@@ -820,6 +820,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "Run the SPIRV-Tools performance passes over the SPIR-V Tint generates before the driver "
       "compiles it. Builds without SPIR-V validation link no optimizer and leave modules as they are.",
       "https://crbug.com/dawn/0", ToggleStage::Device}},
+    {Toggle::VulkanAlignPassTimestamps,
+     {"vulkan_align_pass_timestamps",
+      "Stamps render passes inside their begin and end and resets a compute pass's queries before "
+      "it opens, so pass spans cover what D3D12's do. Off on Android, where stamps inside a render "
+      "pass come out wrong on several devices.",
+      "https://crbug.com/dawn/0", ToggleStage::Device}},
     {Toggle::VulkanUseCreateRenderPass2,
      {"vulkan_use_create_render_pass_2",
       "Makes use of VK_KHR_create_renderpass2 when creating VkRenderPass objects. Ignored when "

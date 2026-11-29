@@ -559,13 +559,13 @@ void RecordWriteTimestampCmd(CommandRecordingContext* recordingContext,
                              Device* device,
                              QuerySetBase* querySet,
                              QueryIndex queryIndex,
-                             bool isRenderPass,
+                             bool queryAlreadyReset,
                              VkPipelineStageFlagBits pipelineStage) {
     VkCommandBuffer commands = recordingContext->commandBuffer;
 
     // The queries must be reset between uses, and the reset command cannot be called in render
-    // pass.
-    if (!isRenderPass) {
+    // pass; render passes and aligned compute passes reset theirs before they open.
+    if (!queryAlreadyReset) {
         device->fn.CmdResetQueryPool(commands, ToBackend(querySet)->GetHandle(),
                                      uint32_t{queryIndex}, 1u);
     }
@@ -1576,11 +1576,22 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* recordingCo
                                             const ComputePassResourceUsage& resourceUsages) {
     Device* device = ToBackend(GetDevice());
 
-    // Write timestamp at the beginning of compute pass if it's set
-    if (computePassCmd->timestampWrites.beginningOfPassWriteIndex != kQuerySetIndexUndefinedTyped) {
-        RecordWriteTimestampCmd(recordingContext, device,
-                                computePassCmd->timestampWrites.querySet.Get(),
-                                computePassCmd->timestampWrites.beginningOfPassWriteIndex, false,
+    // Write timestamp at the beginning of compute pass if it's set. Aligned stamps reset both
+    // queries before the pass, so no reset falls inside the span.
+    const bool alignStamps = device->IsToggleEnabled(Toggle::VulkanAlignPassTimestamps);
+    const TimestampWrites& stamps = computePassCmd->timestampWrites;
+    if (alignStamps) {
+        for (QueryIndex index : {stamps.beginningOfPassWriteIndex, stamps.endOfPassWriteIndex}) {
+            if (index != kQuerySetIndexUndefinedTyped) {
+                device->fn.CmdResetQueryPool(recordingContext->commandBuffer,
+                                             ToBackend(stamps.querySet.Get())->GetHandle(),
+                                             uint32_t{index}, 1u);
+            }
+        }
+    }
+    if (stamps.beginningOfPassWriteIndex != kQuerySetIndexUndefinedTyped) {
+        RecordWriteTimestampCmd(recordingContext, device, stamps.querySet.Get(),
+                                stamps.beginningOfPassWriteIndex, alignStamps,
                                 kPassBeginTimestampStage);
     }
 
@@ -1596,12 +1607,10 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* recordingCo
                 mCommands.NextCommand<EndComputePassCmd>();
 
                 // Write timestamp at the end of compute pass if it's set.
-                if (computePassCmd->timestampWrites.endOfPassWriteIndex !=
-                    kQuerySetIndexUndefinedTyped) {
-                    RecordWriteTimestampCmd(recordingContext, device,
-                                            computePassCmd->timestampWrites.querySet.Get(),
-                                            computePassCmd->timestampWrites.endOfPassWriteIndex,
-                                            false, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                if (stamps.endOfPassWriteIndex != kQuerySetIndexUndefinedTyped) {
+                    RecordWriteTimestampCmd(recordingContext, device, stamps.querySet.Get(),
+                                            stamps.endOfPassWriteIndex, alignStamps,
+                                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
                 }
 
                 UpdateQueryAvailability(computePassCmd->timestampWrites);
@@ -1761,8 +1770,11 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* recordingCon
 
     // Write timestamp at the beginning of render pass if it's set.
     // We've observed that this must be called before the render pass or the timestamps produced
-    // are nonsensical on multiple Android devices.
-    if (renderPassCmd->timestampWrites.beginningOfPassWriteIndex != kQuerySetIndexUndefinedTyped) {
+    // are nonsensical on multiple Android devices. Aligned stamps sit inside the pass, as D3D12's do.
+    const bool alignStamps = device->IsToggleEnabled(Toggle::VulkanAlignPassTimestamps);
+    const bool stampsBegin =
+        renderPassCmd->timestampWrites.beginningOfPassWriteIndex != kQuerySetIndexUndefinedTyped;
+    if (stampsBegin && !alignStamps) {
         RecordWriteTimestampCmd(recordingContext, device,
                                 renderPassCmd->timestampWrites.querySet.Get(),
                                 renderPassCmd->timestampWrites.beginningOfPassWriteIndex, true,
@@ -1770,6 +1782,13 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* recordingCon
     }
 
     DAWN_TRY(RecordBeginRenderPass(recordingContext, device, renderPassCmd));
+
+    if (stampsBegin && alignStamps) {
+        RecordWriteTimestampCmd(recordingContext, device,
+                                renderPassCmd->timestampWrites.querySet.Get(),
+                                renderPassCmd->timestampWrites.beginningOfPassWriteIndex, true,
+                                kPassBeginTimestampStage);
+    }
 
     RenderPassState state(device, recordingContext);
 
@@ -2078,13 +2097,21 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* recordingCon
                     device->fn.CmdEndQuery(commands, ToBackend(emptyQuerySet)->GetHandle(), 0);
                 }
 
-                RecordEndRenderPass(recordingContext, device);
-
                 // Write timestamp at the end of render pass if it's set.
                 // We've observed that this must be called after the render pass ends or the
                 // timestamps produced are nonsensical on multiple Android devices.
-                if (renderPassCmd->timestampWrites.endOfPassWriteIndex !=
-                    kQuerySetIndexUndefinedTyped) {
+                const bool stampsEnd = renderPassCmd->timestampWrites.endOfPassWriteIndex !=
+                                       kQuerySetIndexUndefinedTyped;
+                if (stampsEnd && alignStamps) {
+                    RecordWriteTimestampCmd(recordingContext, device,
+                                            renderPassCmd->timestampWrites.querySet.Get(),
+                                            renderPassCmd->timestampWrites.endOfPassWriteIndex,
+                                            true, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+                }
+
+                RecordEndRenderPass(recordingContext, device);
+
+                if (stampsEnd && !alignStamps) {
                     RecordWriteTimestampCmd(recordingContext, device,
                                             renderPassCmd->timestampWrites.querySet.Get(),
                                             renderPassCmd->timestampWrites.endOfPassWriteIndex,

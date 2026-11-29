@@ -1478,6 +1478,9 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
     // Vulkan waiting is already thread safe.
     deviceToggles->Default(Toggle::WaitIsThreadSafe, true);
 
+    // Pass timestamps sit where D3D12's do, except on Android, where several drivers misreport stamps inside a pass.
+    deviceToggles->Default(Toggle::VulkanAlignPassTimestamps, !DAWN_PLATFORM_IS(ANDROID));
+
     // Enable validation of generated SPIR-V by default.
     // Graphite and other native clients may turn this off.
     deviceToggles->Default(Toggle::EnableSpirvValidation, true);

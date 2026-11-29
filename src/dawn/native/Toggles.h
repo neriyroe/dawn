@@ -193,6 +193,7 @@ enum class Toggle {
     VulkanUseDynamicRendering,
     EnableSpirvValidation,
     VulkanOptimizeSpirv,
+    VulkanAlignPassTimestamps,
     VulkanUseCreateRenderPass2,
     MetalReplaceWorkgroupBoolWithU32,
     VulkanCooperativeMatrixStrideIsMatrixElements,
