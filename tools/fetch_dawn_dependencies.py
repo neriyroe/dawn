@@ -196,14 +196,14 @@ def fetch_git_dependency(args, dep, variables, submodule_path):
             git_tag_exists = proc.returncode == 0
 
             if not git_tag_exists:
+                # A shallow clone has no 'origin' remote, so fetch from the DEPS URL itself.
                 log(f"Updating '{submodule_path}' from '{git_url}'")
                 if args.shallow:
-                    git('fetch', 'origin', git_tag, '--depth', '1')
+                    git('fetch', git_url, git_tag, '--depth', '1')
                 else:
-                    git('fetch', 'origin')
+                    git('fetch', git_url)
 
-            log(f"Checking out tag '{git_tag}'")
-            git('checkout', git_tag)
+            checkout(git, submodule_path, git_tag)
     else:
         if args.shallow:
             log(f"Shallow cloning '{git_url}' at '{git_tag}' into '{submodule_path}'"
@@ -220,8 +220,15 @@ def fetch_git_dependency(args, dep, variables, submodule_path):
             ],
                            capture_output=True)
 
-        log(f"Checking out tag '{git_tag}'")
-        git('checkout', git_tag)
+        checkout(git, submodule_path, git_tag)
+
+
+def checkout(git, submodule_path, git_tag):
+    """Checks out `git_tag`, failing loudly: a dependency left at another revision builds against the wrong sources."""
+    log(f"Checking out tag '{git_tag}'")
+    proc = git('checkout', git_tag)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Could not check out '{git_tag}' in '{submodule_path}': {proc.stderr.decode().strip()}")
 
 
 def fetch_cipd_dependency(dep, variables, submodule_path):
