@@ -53,12 +53,36 @@ class ScopedJVMAttachment {
 class JNIClasses {
     public:
          static JNIClasses* getInstance(JNIEnv* env);
+         // Forwards any pending JNI exception on `env` (must be non-null) to the current thread's
+         // UncaughtExceptionHandler, falling back to Thread.getDefaultUncaughtExceptionHandler()
+         // when the thread uses its ThreadGroup or returns no handler. Unlike JVM
+         // Thread.dispatchUncaughtException(), which ignores exceptions thrown by
+         // uncaughtException() on a terminating Java thread, this deliberately calls std::abort()
+         // if no handler is configured or if the handler itself throws, so execution does not
+         // return into Dawn's native worker loop.
          void DispatchPendingException(JNIEnv* env) const;
         {% for entity in has_kotlin_classes %}
-            jclass {{ entity.name.camelCase() }};
-            {%if entity.category == 'callback function' %}
+            {% if entity.category != 'structure' or entity.needs_n2k %}
+                jclass {{ entity.name.camelCase() }};
+            {% endif %}
+            {% if entity.category == 'callback function' %}
                 jclass {{ entity.name.camelCase() }}Runnable;
-            {%endif %}
+            {% elif entity.category == 'object' %}
+                jfieldID {{ entity.name.camelCase() }}Handle;
+                jmethodID {{ entity.name.camelCase() }}Ctor;
+            {% elif entity.category == 'structure' %}
+                {% if entity.needs_n2k %}
+                    jmethodID {{ entity.name.camelCase() }}Ctor;
+                {% endif %}
+                {% if entity.needs_k2n %}
+                    {% for member in kotlin_record_members(entity.members) %}
+                        jmethodID {{ entity.name.camelCase() }}Get{{ member.name.CamelCase() }};
+                    {% endfor %}
+                    {% for child in chain_children[entity.name.get()] %}
+                        jmethodID {{ entity.name.camelCase() }}Get{{ child.name.CamelCase() }};
+                    {% endfor %}
+                {% endif %}
+            {% endif %}
         {% endfor %}
         jclass gpuCallbackRunnable;
         jclass gpuCallbackErrorTypeRunnable;
@@ -66,16 +90,20 @@ class JNIClasses {
         jclass dawnException;
         jclass stringClass;
         jclass gpuHardwareBufferExternalTexture;
+        jmethodID gpuHardwareBufferExternalTextureCtor;
         jclass gpuHardwareBufferTexture;
+        jmethodID gpuHardwareBufferTextureCtor;
+        jclass javaIllegalArgumentException;
         jclass javaIllegalStateException;
         jclass javaUnsupportedOperationException;
         jclass javaThread;
+        jmethodID objectToString;
         jmethodID threadCurrentThread;
         jmethodID threadGetUncaughtExceptionHandler;
+        jmethodID threadGetThreadGroup;
+        jmethodID threadGetDefaultUncaughtExceptionHandler;
         jmethodID uncaughtExceptionHandlerUncaughtException;
-        jclass parcelFileDescriptor;
         jmethodID pfdGetFd;
-        jmethodID pfdAdoptFd;
         // Special handling for GPUImportedHardwareBuffer, to prevent lookup on every frame.
         jfieldID originX;
         jfieldID originY;

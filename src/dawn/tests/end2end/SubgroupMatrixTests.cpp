@@ -66,6 +66,12 @@ const char* ComponentTypeToWgslType(wgpu::SubgroupMatrixComponentType c) {
             return "u8";
         case wgpu::SubgroupMatrixComponentType::I8:
             return "i8";
+        case wgpu::SubgroupMatrixComponentType::Bf16:
+            return "bf16";
+        case wgpu::SubgroupMatrixComponentType::F8_e4m3:
+            return "f8<e4m3>";
+        case wgpu::SubgroupMatrixComponentType::F8_e5m2:
+            return "f8<e5m2>";
     }
     return "<invalid>";
 }
@@ -73,6 +79,9 @@ const char* ComponentTypeToWgslType(wgpu::SubgroupMatrixComponentType c) {
 const char* ComponentTypeToScalarShaderType(wgpu::SubgroupMatrixComponentType c) {
     switch (c) {
         case wgpu::SubgroupMatrixComponentType::F32:
+        case wgpu::SubgroupMatrixComponentType::Bf16:
+        case wgpu::SubgroupMatrixComponentType::F8_e4m3:
+        case wgpu::SubgroupMatrixComponentType::F8_e5m2:
             return "f32";
         case wgpu::SubgroupMatrixComponentType::F16:
             return "f16";
@@ -93,12 +102,32 @@ uint32_t ComponentTypeToByteSize(wgpu::SubgroupMatrixComponentType c) {
         case wgpu::SubgroupMatrixComponentType::I32:
             return 4;
         case wgpu::SubgroupMatrixComponentType::F16:
+        case wgpu::SubgroupMatrixComponentType::Bf16:
             return 2;
         case wgpu::SubgroupMatrixComponentType::U8:
         case wgpu::SubgroupMatrixComponentType::I8:
+        case wgpu::SubgroupMatrixComponentType::F8_e4m3:
+        case wgpu::SubgroupMatrixComponentType::F8_e5m2:
             return 1;
     }
     return 0;
+}
+
+bool IsFloatComponentType(wgpu::SubgroupMatrixComponentType c) {
+    switch (c) {
+        case wgpu::SubgroupMatrixComponentType::F32:
+        case wgpu::SubgroupMatrixComponentType::F16:
+        case wgpu::SubgroupMatrixComponentType::Bf16:
+        case wgpu::SubgroupMatrixComponentType::F8_e4m3:
+        case wgpu::SubgroupMatrixComponentType::F8_e5m2:
+            return true;
+        case wgpu::SubgroupMatrixComponentType::U32:
+        case wgpu::SubgroupMatrixComponentType::I32:
+        case wgpu::SubgroupMatrixComponentType::U8:
+        case wgpu::SubgroupMatrixComponentType::I8:
+            return false;
+    }
+    return false;
 }
 
 std::ostream& operator<<(std::ostream& o, const wgpu::SubgroupMatrixConfig& config) {
@@ -145,6 +174,9 @@ struct Matrix {
                 switch (component_type) {
                     case wgpu::SubgroupMatrixComponentType::F16:
                     case wgpu::SubgroupMatrixComponentType::F32:
+                    case wgpu::SubgroupMatrixComponentType::Bf16:
+                    case wgpu::SubgroupMatrixComponentType::F8_e4m3:
+                    case wgpu::SubgroupMatrixComponentType::F8_e5m2:
                         SetFloat(kFloatValues[index], c, r);
                         break;
                     case wgpu::SubgroupMatrixComponentType::I32:
@@ -174,6 +206,9 @@ struct Matrix {
                 return GetValue<int8_t>(c, r);
             case wgpu::SubgroupMatrixComponentType::F32:
             case wgpu::SubgroupMatrixComponentType::F16:
+            case wgpu::SubgroupMatrixComponentType::Bf16:
+            case wgpu::SubgroupMatrixComponentType::F8_e4m3:
+            case wgpu::SubgroupMatrixComponentType::F8_e5m2:
                 break;
         }
         abort();
@@ -185,6 +220,12 @@ struct Matrix {
                 return GetValue<float>(c, r);
             case wgpu::SubgroupMatrixComponentType::F16:
                 return Float16ToFloat32(GetValue<uint16_t>(c, r));
+            case wgpu::SubgroupMatrixComponentType::Bf16:
+                return BFloat16ToFloat32(GetValue<uint16_t>(c, r));
+            case wgpu::SubgroupMatrixComponentType::F8_e4m3:
+            case wgpu::SubgroupMatrixComponentType::F8_e5m2:
+                // TODO(583490405): implement this.
+                break;
             case wgpu::SubgroupMatrixComponentType::U32:
             case wgpu::SubgroupMatrixComponentType::I32:
             case wgpu::SubgroupMatrixComponentType::U8:
@@ -210,6 +251,9 @@ struct Matrix {
                 return;
             case wgpu::SubgroupMatrixComponentType::F32:
             case wgpu::SubgroupMatrixComponentType::F16:
+            case wgpu::SubgroupMatrixComponentType::Bf16:
+            case wgpu::SubgroupMatrixComponentType::F8_e4m3:
+            case wgpu::SubgroupMatrixComponentType::F8_e5m2:
                 break;
         }
         abort();
@@ -223,6 +267,13 @@ struct Matrix {
             case wgpu::SubgroupMatrixComponentType::F16:
                 SetValue(Float32ToFloat16(value), c, r);
                 return;
+            case wgpu::SubgroupMatrixComponentType::Bf16:
+                SetValue(Float32ToBFloat16(value), c, r);
+                return;
+            case wgpu::SubgroupMatrixComponentType::F8_e4m3:
+            case wgpu::SubgroupMatrixComponentType::F8_e5m2:
+                // TODO(583490405): implement this.
+                break;
             case wgpu::SubgroupMatrixComponentType::U32:
             case wgpu::SubgroupMatrixComponentType::I32:
             case wgpu::SubgroupMatrixComponentType::U8:
@@ -265,36 +316,100 @@ struct Matrix {
     }
 };
 
+template <typename T>
+void GenerateReferenceMatrixMultiplyInner(Matrix& expected,
+                                          const Matrix& lhs,
+                                          const Matrix& rhs,
+                                          const Matrix& acc,
+                                          uint32_t kBlockSize) {
+    constexpr uint32_t kMaxBlockSize = 64;
+
+    // Loop over blocks of the result.
+    for (uint32_t r_blk = 0; r_blk < expected.rows; r_blk += kMaxBlockSize) {
+        for (uint32_t c_blk = 0; c_blk < expected.cols; c_blk += kMaxBlockSize) {
+            const uint32_t r_blk_size = std::min(kMaxBlockSize, expected.rows - r_blk);
+            const uint32_t c_blk_size = std::min(kMaxBlockSize, expected.cols - c_blk);
+
+            // Initialize block with accumulator values.
+            T ref[kMaxBlockSize][kMaxBlockSize];
+            for (uint32_t r = 0; r < r_blk_size; r++) {
+                for (uint32_t c = 0; c < c_blk_size; c++) {
+                    if constexpr (std::is_same_v<T, float>) {
+                        ref[r][c] = acc.GetFloat(c_blk + c, r_blk + r);
+                    } else {
+                        ref[r][c] = acc.GetInt(c_blk + c, r_blk + r);
+                    }
+                }
+            }
+
+            // Inner loop within the block.
+            for (uint32_t k_blk = 0; k_blk < lhs.cols; k_blk += kBlockSize) {
+                T block_result[kMaxBlockSize][kMaxBlockSize] = {};
+                for (uint32_t k = k_blk; k < k_blk + kBlockSize; k++) {
+                    // Load a row of the RHS matrix.
+                    T rhs_row[kMaxBlockSize];
+                    for (uint32_t c = 0; c < c_blk_size; c++) {
+                        if constexpr (std::is_same_v<T, float>) {
+                            rhs_row[c] = rhs.GetFloat(c_blk + c, k);
+                        } else {
+                            rhs_row[c] = rhs.GetInt(c_blk + c, k);
+                        }
+                    }
+
+                    // Loop over LHS columns and multiply each of them by the RHS row.
+                    for (uint32_t r = 0; r < r_blk_size; r++) {
+                        T a;
+                        if constexpr (std::is_same_v<T, float>) {
+                            a = lhs.GetFloat(k, r_blk + r);
+                        } else {
+                            a = lhs.GetInt(k, r_blk + r);
+                        }
+
+                        for (uint32_t c = 0; c < c_blk_size; c++) {
+                            block_result[r][c] += a * rhs_row[c];
+                        }
+                    }
+                }
+
+                for (uint32_t r = 0; r < r_blk_size; r++) {
+                    for (uint32_t c = 0; c < c_blk_size; c++) {
+                        ref[r][c] += block_result[r][c];
+                        if constexpr (std::is_same_v<T, float>) {
+                            if (expected.component_type == wgpu::SubgroupMatrixComponentType::F16) {
+                                ref[r][c] = Float16ToFloat32(Float32ToFloat16(ref[r][c]));
+                            } else if (expected.component_type ==
+                                       wgpu::SubgroupMatrixComponentType::Bf16) {
+                                ref[r][c] = BFloat16ToFloat32(Float32ToBFloat16(ref[r][c]));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Write block to final result.
+            for (uint32_t r = 0; r < r_blk_size; r++) {
+                for (uint32_t c = 0; c < c_blk_size; c++) {
+                    if constexpr (std::is_same_v<T, float>) {
+                        expected.SetFloat(ref[r][c], c_blk + c, r_blk + r);
+                    } else {
+                        expected.SetInt(ref[r][c], c_blk + c, r_blk + r);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void GenerateReferenceMatrixMultiply(Matrix& expected,
                                      const Matrix& lhs,
                                      const Matrix& rhs,
                                      const Matrix& acc,
-                                     uint32_t blockSize) {
-    const bool is_float = expected.component_type == wgpu::SubgroupMatrixComponentType::F16 ||
-                          expected.component_type == wgpu::SubgroupMatrixComponentType::F32;
-    for (uint32_t r = 0; r < expected.rows; r++) {
-        for (uint32_t c = 0; c < expected.cols; c++) {
-            if (is_float) {
-                float ref = acc.GetFloat(c, r);
-                for (uint32_t block = 0; block < lhs.cols; block += blockSize) {
-                    float blockResult = 0.0f;
-                    for (uint32_t k = 0; k < blockSize; k++) {
-                        blockResult += lhs.GetFloat(block + k, r) * rhs.GetFloat(c, block + k);
-                    }
-                    ref += blockResult;
-                    if (expected.component_type == wgpu::SubgroupMatrixComponentType::F16) {
-                        ref = Float16ToFloat32(Float32ToFloat16(ref));
-                    }
-                }
-                expected.SetFloat(ref, c, r);
-            } else {
-                int64_t ref = acc.GetInt(c, r);
-                for (uint32_t k = 0; k < lhs.cols; k++) {
-                    ref += lhs.GetInt(k, r) * rhs.GetInt(c, k);
-                }
-                expected.SetInt(ref, c, r);
-            }
-        }
+                                     uint32_t kBlockSize) {
+    const bool is_float = IsFloatComponentType(expected.component_type);
+    if (is_float) {
+        GenerateReferenceMatrixMultiplyInner<float>(expected, lhs, rhs, acc, kBlockSize);
+    } else {
+        GenerateReferenceMatrixMultiplyInner<int64_t>(expected, lhs, rhs, acc, kBlockSize);
     }
 }
 
@@ -646,6 +761,8 @@ class SubgroupMatrix_MatrixMatrixArithmeticTest : public SubgroupMatrixArithmeti
         if (config.componentType == wgpu::SubgroupMatrixComponentType::U8 ||
             config.componentType == wgpu::SubgroupMatrixComponentType::I8) {
             shader << "/4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << "/2";
         }
         shader << ";\n";
 
@@ -653,6 +770,8 @@ class SubgroupMatrix_MatrixMatrixArithmeticTest : public SubgroupMatrixArithmeti
         if (config.resultComponentType == wgpu::SubgroupMatrixComponentType::U8 ||
             config.resultComponentType == wgpu::SubgroupMatrixComponentType::I8) {
             shader << "/4";
+        } else if (config.resultComponentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << "/2";
         }
         shader << ";\n";
 
@@ -660,24 +779,32 @@ class SubgroupMatrix_MatrixMatrixArithmeticTest : public SubgroupMatrixArithmeti
         if (config.componentType == wgpu::SubgroupMatrixComponentType::U8 ||
             config.componentType == wgpu::SubgroupMatrixComponentType::I8) {
             shader << "/4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << "/2";
         }
         shader << ";\n";
         shader << "const kLeftStride = " << (columnMajor ? "M" : "K");
         if (config.componentType == wgpu::SubgroupMatrixComponentType::U8 ||
             config.componentType == wgpu::SubgroupMatrixComponentType::I8) {
             shader << "/4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << "/2";
         }
         shader << ";\n";
         shader << "const kRightStride = " << (columnMajor ? "K" : "N");
         if (config.componentType == wgpu::SubgroupMatrixComponentType::U8 ||
             config.componentType == wgpu::SubgroupMatrixComponentType::I8) {
             shader << "/4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << "/2";
         }
         shader << ";\n";
         shader << "const kResultStride = " << (columnMajor ? "M" : "N");
         if (config.resultComponentType == wgpu::SubgroupMatrixComponentType::U8 ||
             config.resultComponentType == wgpu::SubgroupMatrixComponentType::I8) {
             shader << "/4";
+        } else if (config.resultComponentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << "/2";
         }
         shader << ";\n";
         shader << "const SubgroupMaxSize = " << subgroupMaxSize << ";\n";
@@ -721,7 +848,8 @@ if sgid != 0 {
     void TestSubgroupMatrixConfig(const wgpu::SubgroupMatrixConfig& config,
                                   MatrixOp op,
                                   uint32_t subgroupMaxSize,
-                                  bool columnMajor) {
+                                  bool columnMajor,
+                                  bool checkF32Precision = false) {
         uint32_t resultComponentByteSize = ComponentTypeToByteSize(config.resultComponentType);
 
         // Generate a compute pipeline that performs a matrix multiplication that matches the
@@ -741,6 +869,30 @@ if sgid != 0 {
         } else {
             // If we are not accumulating then treat it as if the accumulator is zero.
             acc.FillWithZero();
+        }
+
+        if (checkF32Precision) {
+            // These f16 inputs produce a result that cannot be represented in f16. The
+            // accumulator also contains bits that would be lost if converted to f16.
+            // Use one nonzero product per result so the f32 sum is exact for any K and
+            // does not depend on the implementation's reduction order.
+            for (uint32_t r = 0; r < config.M; r++) {
+                for (uint32_t c = 0; c < config.K; c++) {
+                    inputLHS.SetFloat(c == 0 ? 1.0f + 0x1p-10f : 0.0f, c, r);
+                }
+            }
+            for (uint32_t r = 0; r < config.K; r++) {
+                for (uint32_t c = 0; c < config.N; c++) {
+                    inputRHS.SetFloat(r == 0 ? 1.0f + 0x1p-10f : 0.0f, c, r);
+                }
+            }
+            if (op == MatrixMultiplyAccumulate) {
+                for (uint32_t r = 0; r < config.M; r++) {
+                    for (uint32_t c = 0; c < config.N; c++) {
+                        acc.SetFloat(1.0f + 0x1p-20f, c, r);
+                    }
+                }
+            }
         }
 
         // Create the input buffer and copy the input matrices to it.
@@ -796,6 +948,9 @@ TEST_P(SubgroupMatrix_MatrixMatrixArithmeticTest, MatrixMultiply) {
     MatrixOp op = GetParam().mMatrixOp;
     bool columnMajor = GetParam().mColumnMajor;
 
+    // TODO(457429347): cooperative tensors don't support column major yet.
+    DAWN_SUPPRESS_TEST_IF(IsApple() && HasToggleEnabled("metal_enable_tensors") && columnMajor);
+
     // Query the supported subgroup matrix configurations.
     wgpu::AdapterInfo info;
     wgpu::AdapterPropertiesSubgroupMatrixConfigs subgroupMatrixConfigs;
@@ -808,6 +963,32 @@ TEST_P(SubgroupMatrix_MatrixMatrixArithmeticTest, MatrixMultiply) {
 
         TestSubgroupMatrixConfig(config, op, info.subgroupMaxSize, columnMajor);
     }
+}
+
+// Check that mixed precision retains f32 result and accumulator precision, instead of
+// performing an f16 operation followed by a conversion to f32.
+TEST_P(SubgroupMatrix_MatrixMatrixArithmeticTest, MixedPrecisionPreservesF32Precision) {
+    DAWN_TEST_UNSUPPORTED_IF(
+        !adapter.HasFeature(wgpu::FeatureName::ChromiumExperimentalSubgroupMatrix));
+    DAWN_SUPPRESS_TEST_IF(IsWindows11() && IsAMD() && IsVulkan());
+    DAWN_SUPPRESS_TEST_IF(IsWARP());
+
+    wgpu::AdapterInfo info;
+    wgpu::AdapterPropertiesSubgroupMatrixConfigs configs;
+    info.nextInChain = &configs;
+    ASSERT_EQ(adapter.GetInfo(&info), wgpu::Status::Success);
+
+    bool tested = false;
+    for (const auto& config :
+         dawn::Span<const wgpu::SubgroupMatrixConfig>(configs.configs, configs.configCount)) {
+        if (config.componentType == wgpu::SubgroupMatrixComponentType::F16 &&
+            config.resultComponentType == wgpu::SubgroupMatrixComponentType::F32) {
+            TestSubgroupMatrixConfig(config, GetParam().mMatrixOp, info.subgroupMaxSize,
+                                     GetParam().mColumnMajor, true);
+            tested = true;
+        }
+    }
+    DAWN_TEST_UNSUPPORTED_IF(!tested);
 }
 
 DAWN_INSTANTIATE_TEST_P(SubgroupMatrix_MatrixMatrixArithmeticTest,
@@ -856,6 +1037,8 @@ class SubgroupMatrix_MatrixScalarArithmeticTest : public SubgroupMatrixArithmeti
         if (config.componentType == wgpu::SubgroupMatrixComponentType::U8 ||
             config.componentType == wgpu::SubgroupMatrixComponentType::I8) {
             shader << "/4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << "/2";
         }
         shader << ";\n";
 
@@ -863,6 +1046,8 @@ class SubgroupMatrix_MatrixScalarArithmeticTest : public SubgroupMatrixArithmeti
         if (config.componentType == wgpu::SubgroupMatrixComponentType::U8 ||
             config.componentType == wgpu::SubgroupMatrixComponentType::I8) {
             shader << "/4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << "/2";
         }
         shader << ";\n";
 
@@ -902,8 +1087,7 @@ if sgid != 0 {
     }
 
     void GenerateReferenceResult(Matrix& expected, const Matrix& lhs, MatrixOp op) {
-        const bool is_float = expected.component_type == wgpu::SubgroupMatrixComponentType::F16 ||
-                              expected.component_type == wgpu::SubgroupMatrixComponentType::F32;
+        const bool is_float = IsFloatComponentType(expected.component_type);
         for (uint32_t r = 0; r < expected.rows; r++) {
             for (uint32_t c = 0; c < expected.cols; c++) {
                 if (is_float) {
@@ -1002,8 +1186,14 @@ TEST_P(SubgroupMatrix_MatrixScalarArithmeticTest, MatrixScalar) {
     // TODO(crbug.com/566128737): Remove once Agility SDK and WARP support retail LinAlg.
     DAWN_SUPPRESS_TEST_IF(IsWARP());
 
+    // TODO(457429347): cooperative tensors don't support scalar operations yet.
+    DAWN_SUPPRESS_TEST_IF(IsApple() && HasToggleEnabled("metal_enable_tensors"));
+
     MatrixOp op = GetParam().mMatrixOp;
     bool columnMajor = GetParam().mColumnMajor;
+
+    // TODO(457429347): cooperative tensors don't support column major yet.
+    DAWN_SUPPRESS_TEST_IF(IsApple() && HasToggleEnabled("metal_enable_tensors") && columnMajor);
 
     // Query the supported subgroup matrix configurations.
     wgpu::AdapterInfo info;
@@ -1197,6 +1387,10 @@ TEST_P(SubgroupMatrix_MatrixStoreTest, MatrixStoreWithOffset) {
     // TODO(crbug.com/566128737): Remove once Agility SDK and WARP support retail LinAlg.
     DAWN_SUPPRESS_TEST_IF(IsWARP());
 
+    // TODO(457429347): cooperative tensors don't support column major yet.
+    DAWN_SUPPRESS_TEST_IF(IsApple() && HasToggleEnabled("metal_enable_tensors") &&
+                          GetParam().mInputColumnMajor);
+
     // Query the supported subgroup matrix configurations.
     wgpu::AdapterInfo info;
     wgpu::AdapterPropertiesSubgroupMatrixConfigs subgroupMatrixConfigs;
@@ -1276,19 +1470,32 @@ class SubgroupMatrix_OutOfBoundsTest : public DawnTestWithParams<MatrixOutOfBoun
         if (NeedsF16(config)) {
             shader << "enable f16;\n";
         }
+
+        std::string div = "";
+        if (config.componentType == wgpu::SubgroupMatrixComponentType::I8 ||
+            config.componentType == wgpu::SubgroupMatrixComponentType::U8) {
+            div = " / 4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            div = " / 2";
+        }
+
         shader << "\nalias ComponentType = " << ComponentTypeToWgslType(config.componentType)
+               << ";\n";
+        shader << "alias ArrayType = " << ComponentTypeToScalarShaderType(config.componentType)
                << ";\n";
         shader << "alias InputType = subgroup_matrix_left<ComponentType, K, M>;\n";
         shader << "const K = " << config.K << ";\n";
         shader << "const M = " << config.M << ";\n";
-        shader << "const naturalStride = " << (inputColumnMajor ? config.M : config.K) << ";\n";
+        shader << "const ArraySize = K * M" << div << ";\n";
+        shader << "const naturalStride = " << (inputColumnMajor ? config.M : config.K) << div
+               << ";\n";
         // A stride well beyond the natural minimum makes the store's accessed range extend past
         // the bound sub-range of `output`, forcing a dynamic out-of-bounds access.
         shader << "const oobStride = naturalStride * 2;\n";
         shader << "const SubgroupMaxSize = " << subgroupMaxSize << ";\n";
         shader << R"(
-@group(0) @binding(0) var<storage, read>       input : array<ComponentType, K * M>;
-@group(0) @binding(1) var<storage, read_write> output : array<ComponentType>;
+@group(0) @binding(0) var<storage, read>       input : array<ArrayType, ArraySize>;
+@group(0) @binding(1) var<storage, read_write> output : array<ArrayType>;
 
 @compute @workgroup_size(SubgroupMaxSize)
 fn main() {
@@ -1310,20 +1517,32 @@ fn main() {
         if (NeedsF16(config)) {
             shader << "enable f16;\n";
         }
+
+        std::string div = "";
+        if (config.componentType == wgpu::SubgroupMatrixComponentType::I8 ||
+            config.componentType == wgpu::SubgroupMatrixComponentType::U8) {
+            div = " / 4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            div = " / 2";
+        }
+
         shader << "\nalias ComponentType = " << ComponentTypeToWgslType(config.componentType)
+               << ";\n";
+        shader << "alias ArrayType = " << ComponentTypeToScalarShaderType(config.componentType)
                << ";\n";
         shader << "alias InputType = subgroup_matrix_left<ComponentType, K, M>;\n";
         shader << "const K = " << config.K << ";\n";
         shader << "const M = " << config.M << ";\n";
-        shader << "const naturalStride = " << (inputColumnMajor ? config.M : config.K) << ";\n";
+        shader << "const naturalStride = " << (inputColumnMajor ? config.M : config.K) << div
+               << ";\n";
         // A stride well beyond the natural minimum makes the load's accessed range extend past
         // the bound sub-range of `input`, forcing a dynamic out-of-bounds access.
         shader << "const oobStride = naturalStride * 2;\n";
-        shader << "const kStoreOffset = K * M;\n";
+        shader << "const kStoreOffset = K * M" << div << ";\n";
         shader << "const SubgroupMaxSize = " << subgroupMaxSize << ";\n";
         shader << R"(
-@group(0) @binding(0) var<storage, read>       input : array<ComponentType>;
-@group(0) @binding(1) var<storage, read_write> output : array<ComponentType, kStoreOffset * 2>;
+@group(0) @binding(0) var<storage, read>       input : array<ArrayType>;
+@group(0) @binding(1) var<storage, read_write> output : array<ArrayType, kStoreOffset * 2>;
 
 @compute @workgroup_size(SubgroupMaxSize)
 fn main() {
@@ -1459,6 +1678,10 @@ TEST_P(SubgroupMatrix_OutOfBoundsTest, StoreOutOfBoundsDoesNotAffectDataOutsideR
     // TODO(crbug.com/566128737): Remove once Agility SDK and WARP support retail LinAlg.
     DAWN_SUPPRESS_TEST_IF(IsWARP());
 
+    // TODO(457429347): cooperative tensors don't support column major yet.
+    DAWN_SUPPRESS_TEST_IF(IsApple() && HasToggleEnabled("metal_enable_tensors") &&
+                          GetParam().mInputColumnMajor);
+
     wgpu::AdapterInfo info;
     wgpu::AdapterPropertiesSubgroupMatrixConfigs subgroupMatrixConfigs;
     info.nextInChain = &subgroupMatrixConfigs;
@@ -1484,6 +1707,10 @@ TEST_P(SubgroupMatrix_OutOfBoundsTest, LoadOutOfBoundsDoesNotAffectDataOutsideRa
 
     // TODO(crbug.com/566128737): Remove once Agility SDK and WARP support retail LinAlg.
     DAWN_SUPPRESS_TEST_IF(IsWARP());
+
+    // TODO(457429347): cooperative tensors don't support column major yet.
+    DAWN_SUPPRESS_TEST_IF(IsApple() && HasToggleEnabled("metal_enable_tensors") &&
+                          GetParam().mInputColumnMajor);
 
     wgpu::AdapterInfo info;
     wgpu::AdapterPropertiesSubgroupMatrixConfigs subgroupMatrixConfigs;
@@ -1559,6 +1786,8 @@ class SubgroupMatrix_MatrixConstructorTest : public DawnTestWithParams<MatrixCon
         if (config.componentType == wgpu::SubgroupMatrixComponentType::U8 ||
             config.componentType == wgpu::SubgroupMatrixComponentType::I8) {
             shader << "/4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << "/2";
         }
         shader << ";\n";
 
@@ -1566,6 +1795,8 @@ class SubgroupMatrix_MatrixConstructorTest : public DawnTestWithParams<MatrixCon
         if (config.componentType == wgpu::SubgroupMatrixComponentType::U8 ||
             config.componentType == wgpu::SubgroupMatrixComponentType::I8) {
             shader << "/4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << "/2";
         }
         shader << ";\n";
 
@@ -1628,8 +1859,7 @@ fn main() {
     }
 
     void GenerateReferenceResult(Matrix& expected, bool withArgument) {
-        const bool is_float = expected.component_type == wgpu::SubgroupMatrixComponentType::F16 ||
-                              expected.component_type == wgpu::SubgroupMatrixComponentType::F32;
+        const bool is_float = IsFloatComponentType(expected.component_type);
         for (uint32_t r = 0; r < expected.rows; r++) {
             for (uint32_t c = 0; c < expected.cols; c++) {
                 if (is_float) {
@@ -1744,6 +1974,9 @@ TEST_P(SubgroupMatrix_TiledMatrixMultiplyTest, MatrixMultiply) {
     // CreateComputePipeline for tile dim 32
     DAWN_SUPPRESS_TEST_IF(IsAMD() && IsD3D12() && IsWindows() && kTileDim == 32);
 
+    // TODO(crbug.com/477645284): Fails on Mac with Metal Shader Validation.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsFullBackendValidationEnabled() && kTileDim >= 16);
+
     // Query the supported subgroup matrix configurations.
     wgpu::AdapterInfo info;
     wgpu::AdapterPropertiesSubgroupMatrixConfigs subgroupMatrixConfigs;
@@ -1776,6 +2009,8 @@ TEST_P(SubgroupMatrix_TiledMatrixMultiplyTest, MatrixMultiply) {
                                config.componentType == wgpu::SubgroupMatrixComponentType::I8;
         const bool res_8bit = config.resultComponentType == wgpu::SubgroupMatrixComponentType::U8 ||
                               config.resultComponentType == wgpu::SubgroupMatrixComponentType::I8;
+        const bool comp_bf16 = config.componentType == wgpu::SubgroupMatrixComponentType::Bf16;
+        const bool res_bf16 = config.resultComponentType == wgpu::SubgroupMatrixComponentType::Bf16;
 
         // Generate a shader that performs a matrix multiplication that matches the config.
         std::ostringstream shader;
@@ -1810,14 +2045,32 @@ TEST_P(SubgroupMatrix_TiledMatrixMultiplyTest, MatrixMultiply) {
         shader << "const kInputArraySize = (kMatrixK*kMatrixRows + kMatrixCols*kMatrixK)";
         if (comp_8bit) {
             shader << "/4";
+        } else if (comp_bf16) {
+            shader << "/2";
         }
         shader << ";\n";
 
         shader << "const kResultArraySize = (kMatrixCols*kMatrixRows)";
         if (res_8bit) {
             shader << "/4";
+        } else if (res_bf16) {
+            shader << "/2";
         }
         shader << ";\n";
+
+        std::string comp_div = "";
+        if (comp_8bit) {
+            comp_div = "/4";
+        } else if (comp_bf16) {
+            comp_div = "/2";
+        }
+
+        std::string res_div = "";
+        if (res_8bit) {
+            res_div = "/4";
+        } else if (res_bf16) {
+            res_div = "/2";
+        }
 
         shader << R"(
 @group(0) @binding(0) var<storage, read>       inputs : array<InputArrayType, kInputArraySize>;
@@ -1855,14 +2108,14 @@ fn main(@builtin(subgroup_id) sgid: u32,
     for (var r = sgid; r < kTileDim; r += num_subgroups) {
       for (var c = 0u; c < kTileDim; c++) {
         let lhs_offset = (k + r*M*kMatrixK))" +
-                      std::string(comp_8bit ? "/4" : "") + R"(;
+                      comp_div + R"(;
         let lhs_stride = kMatrixK)" +
-                      std::string(comp_8bit ? "/4" : "") + R"(;
+                      comp_div + R"(;
         let lhs = subgroupMatrixLoad<LeftType, row_major>(&inputs,  lhs_offset, lhs_stride);
         let rhs_offset = (c*N + k*kMatrixCols + kRhsBase))" +
-                      std::string(comp_8bit ? "/4" : "") + R"(;
+                      comp_div + R"(;
         let rhs_stride = kMatrixCols)" +
-                      std::string(comp_8bit ? "/4" : "") + R"(;
+                      comp_div + R"(;
         let rhs = subgroupMatrixLoad<RightType, row_major>(&inputs, rhs_offset, rhs_stride);
         acc[r][c] = subgroupMatrixMultiplyAccumulate(lhs, rhs, acc[r][c]);
       }
@@ -1873,9 +2126,9 @@ fn main(@builtin(subgroup_id) sgid: u32,
   for (var r = sgid; r < kTileDim; r += num_subgroups) {
     for (var c = 0u; c < kTileDim; c++) {
       let res_offset = (c*N + r*M*kMatrixCols))" +
-                      std::string(res_8bit ? "/4" : "") + R"(;
+                      res_div + R"(;
       let res_stride = kMatrixCols)" +
-                      std::string(res_8bit ? "/4" : "") + R"(;
+                      res_div + R"(;
       subgroupMatrixStore<row_major>(&output, res_offset, acc[r][c], res_stride);
     }
   }
@@ -2021,6 +2274,8 @@ class SubgroupMatrix_WorkgroupLoadStoreTest : public DawnTestWithParams<MatrixSt
         shader << "const kArraySize = K * M";
         if (Is8Bit(config.componentType)) {
             shader << " / 4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << " / 2";
         }
         shader << ";\n";
 
@@ -2029,6 +2284,8 @@ class SubgroupMatrix_WorkgroupLoadStoreTest : public DawnTestWithParams<MatrixSt
         shader << "const kStride = " << (columnMajor ? "M" : "K");
         if (Is8Bit(config.componentType)) {
             shader << " / 4";
+        } else if (config.componentType == wgpu::SubgroupMatrixComponentType::Bf16) {
+            shader << " / 2";
         }
         shader << ";\n";
 
@@ -2119,6 +2376,10 @@ TEST_P(SubgroupMatrix_WorkgroupLoadStoreTest, WorkgroupLoadStore) {
 
     // TODO(crbug.com/566128737): Remove once Agility SDK and WARP support retail LinAlg.
     DAWN_SUPPRESS_TEST_IF(IsWARP());
+
+    // TODO(457429347): cooperative tensors don't support column major yet.
+    DAWN_SUPPRESS_TEST_IF(IsApple() && HasToggleEnabled("metal_enable_tensors") &&
+                          GetParam().mInputColumnMajor);
 
     bool columnMajor = GetParam().mInputColumnMajor;
 

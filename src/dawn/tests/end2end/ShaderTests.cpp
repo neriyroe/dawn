@@ -50,6 +50,14 @@ class ShaderTests : public DawnTest {
         supported.UnlinkedCopyTo(&required);
     }
 
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        std::vector<wgpu::FeatureName> features;
+        if (SupportsFeatures({wgpu::FeatureName::ShaderF16})) {
+            features.push_back(wgpu::FeatureName::ShaderF16);
+        }
+        return features;
+    }
+
   public:
     wgpu::Buffer CreateBuffer(const std::vector<uint32_t>& data,
                               wgpu::BufferUsage usage = wgpu::BufferUsage::Storage |
@@ -3868,6 +3876,163 @@ fn main(@builtin(global_invocation_id) gid : vec3u) {
 
     queue.Submit(1, &commands);
     WaitForAllOperations();
+}
+
+// Regression test for crbug.com/581340668 where a function-local array with 32768 elements
+// combined with 32768 scalar stores caused a 16-bit store counter in the Arm Mali shader compiler
+// to overflow.
+TEST_P(ShaderTests, ExcessiveArraySizeWithScalarStores) {
+    DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("skip_validation"));
+    DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::ShaderF16));
+
+    std::string shader;
+    shader.reserve(1024 * 1024);
+    shader += R"(
+enable f16;
+
+@group(0) @binding(0) var<storage, read_write> s : array<u32>;
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) gid : vec3u) {
+    var local_data : array<f16, 32768>;
+)";
+
+    // 16,384 descending odd indices (32767 down to 1):
+    for (int i = 32767; i >= 1; i -= 2) {
+        shader += "    local_data[" + std::to_string(i) + "] = 1.0h;\n";
+    }
+
+    // 16,384 descending even indices (32766 down to 0):
+    for (int i = 32766; i >= 0; i -= 2) {
+        shader += "    local_data[" + std::to_string(i) + "] = 1.0h;\n";
+    }
+
+    shader += R"(
+    let idx = gid.x % 32768u;
+    s[0] = u32(local_data[idx]);
+}
+)";
+
+    ASSERT_DEVICE_ERROR(CreateComputePipeline(shader, "main"));
+}
+
+// Regression test for crbug.com/589728740 where splitting a multisampled fragment shader with
+// @builtin(sample_index) into pixel-rate and sample-rate programs leaves a cross-program call that
+// causes a use-of-uninitialized-value in the PowerVR shader compiler's liveness analysis.
+TEST_P(ShaderTests, SampleRateSplitLiveness) {
+    // Compat mode does not support sample_index.
+    DAWN_TEST_UNSUPPORTED_IF(IsCompatibilityMode());
+
+    std::string big;
+    for (uint32_t j = 0; j < 4; ++j) {
+        big += "  for (var i = 0; i < ub.n; i++) { acc = sin(acc + k + " + std::to_string(j) +
+               ".0) + cos(acc * 2.0); if (acc > k) { acc *= 0.5; } }\n";
+    }
+
+    std::string ifs;
+    for (uint32_t i = 0; i < 50; ++i) {
+        ifs += "  if (acc > " + std::to_string(i) + ".0) { acc += 1.0; }\n";
+    }
+
+    std::string dots;
+    for (uint32_t i = 0; i < 7; ++i) {
+        dots += "  acc = dot(vec4f(acc, v, K, 1.0), vec4f(v, K, acc, 2.0));\n";
+    }
+
+    std::string shader = R"(
+struct U { n: i32 }
+@group(0) @binding(0) var<uniform> ub: U;
+
+fn G(k: f32, v: f32) -> f32 { var acc = v;
+)" + big + R"(  return acc; }
+
+fn H(k: f32, v: f32) -> f32 { var acc = v;
+)" + ifs + R"(  return acc; }
+
+fn F(k: f32, v: f32) -> f32 { var acc = v;
+)" + big + R"(  acc += G(k * 3.0, acc);
+  return acc; }
+
+fn C(K: f32, v: f32) -> vec2f {
+  var acc = v; var x: f32;
+  if (v > 0.5) { for (var i = 0; i < ub.n; i++) { acc += sin(acc); } x = 1.0; } else { acc += cos(v * 2.0); x = 2.0; }
+)" + dots + R"(  return vec2f(x, acc);
+}
+
+struct VO { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) fl: f32 }
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> VO {
+  let p = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u));
+  return VO(vec4f(p * 2.0 - 1.0, 0.0, 1.0), f32(vi));
+}
+
+@fragment fn fs(@location(0) @interpolate(flat) fl: f32, @builtin(sample_index) sid: u32) -> @location(0) vec4f {
+  var a = 0.0; var b = 0.0;
+  let r1 = C(fl, fl + 0.25);
+  let r2 = C(fl * 2.0, fl + 0.75);
+  a += r1.y + r2.y + r2.x;
+  let p = fl + a; let h1 = H(fl, p); let h2 = H(p, fl); let f = F(fl, p); a += f + h1 + h2;
+  if (r1.x > 3.0) { a += F(a, fl + a); }
+  b += G(a, a + f32(sid));
+  b += G(b, a + 1.0 + f32(sid));
+  return vec4f(a, b, 0.0, 1.0);
+}
+)";
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, shader.c_str());
+
+    utils::ComboRenderPipelineDescriptor descriptor;
+    descriptor.vertex.module = module;
+    descriptor.vertex.entryPoint = "vs";
+    descriptor.cFragment.module = module;
+    descriptor.cFragment.entryPoint = "fs";
+    descriptor.cTargets[0].format = wgpu::TextureFormat::RGBA8Unorm;
+    descriptor.multisample.count = 4;
+
+    device.CreateRenderPipeline(&descriptor);
+    WaitForAllOperations();
+}
+
+// Regression test for crbug.com/590811404.
+TEST_P(ShaderTests, NestedStructConstructInSwitch) {
+    std::string shader = R"(
+struct S {
+    a : u32,
+    b : u32,
+    c : u32,
+}
+struct T {
+    x : S,
+    y : S,
+    z : S,
+}
+struct In {
+    @builtin(global_invocation_id) gid : vec3<u32>,
+}
+
+@compute @workgroup_size(1)
+fn main(inp : In) {
+    var s : S;
+    let v = s;
+    let k = i32(f32(v.a));
+    switch k {
+        case 2144158127: {
+            let t = S(v.a, v.a, v.a);
+            let u = T(t, t, t);
+        }
+        default: {}
+    }
+}
+)";
+
+    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
 }
 
 DAWN_INSTANTIATE_TEST(ShaderTests,

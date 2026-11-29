@@ -91,6 +91,10 @@ struct FuzzedOptions {
     bool replace_unsigned_compare_zero;
     bool polyfill_bool_vec_dynamic_store;
     bool disable_uniform_runtime_sized_array_index_clamping;
+    bool scalarize_clip_distances;
+    bool polyfill_bool_vec_dynamic_load;
+    bool guard_sample_rate_fragment_shaders;
+    bool polyfill_nested_aggregate_construct;
 
     /// Reflect the fields of this class so that it can be used by tint::ForeachField()
     TINT_REFLECT(FuzzedOptions,
@@ -131,7 +135,11 @@ struct FuzzedOptions {
                  replace_workgroup_atomic_store_with_exchange,
                  replace_unsigned_compare_zero,
                  polyfill_bool_vec_dynamic_store,
-                 disable_uniform_runtime_sized_array_index_clamping);
+                 disable_uniform_runtime_sized_array_index_clamping,
+                 scalarize_clip_distances,
+                 polyfill_bool_vec_dynamic_load,
+                 guard_sample_rate_fragment_shaders,
+                 polyfill_nested_aggregate_construct);
     TINT_REFLECT_HASH_CODE(FuzzedOptions);
 };
 
@@ -404,8 +412,15 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
         fuzzed_options.replace_workgroup_atomic_store_with_exchange;
     options.workarounds.replace_unsigned_compare_zero =
         fuzzed_options.replace_unsigned_compare_zero;
+    options.workarounds.polyfill_bool_vec_dynamic_load =
+        fuzzed_options.polyfill_bool_vec_dynamic_load;
     options.workarounds.polyfill_bool_vec_dynamic_store =
         fuzzed_options.polyfill_bool_vec_dynamic_store;
+    options.workarounds.scalarize_clip_distances = fuzzed_options.scalarize_clip_distances;
+    options.workarounds.guard_sample_rate_fragment_shaders =
+        fuzzed_options.guard_sample_rate_fragment_shaders;
+    options.workarounds.polyfill_nested_aggregate_construct =
+        fuzzed_options.polyfill_nested_aggregate_construct;
     options.multisampled_framebuffer_fetch = fuzzed_options.multisampled_framebuffer_fetch;
 
     TINT_CHECK_RESULT_UNWRAP(output, Generate(module, options));

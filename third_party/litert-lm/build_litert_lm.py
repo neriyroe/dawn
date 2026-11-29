@@ -225,9 +225,8 @@ def main():
             'build',
             '--noexperimental_guard_against_concurrent_changes',
             '--nowatchfs',
+            '--keep_going',
             '--compilation_mode=opt',
-            '--define=litert_runtime_link_mode=dynamic',
-            '--define=resolve_symbols_in_exec=false',
             BAZEL_TARGET,
         ]
 
@@ -291,6 +290,14 @@ def main():
             # cc_configure selects them.
             env['CC'] = str(llvm_bin_dir / 'clang')
             env['CXX'] = str(llvm_bin_dir / 'clang++')
+
+            # Highway 1.3.0 targets the `evex512` feature for its AVX-512
+            # targets, which was removed in Clang 22, so those targets fail to
+            # compile with the hermetic Clang. Disable them. This can be
+            # removed once LiteRT-LM depends on Highway 1.4.0 or later.
+            build_cmd.append(
+                '--copt=-DHWY_DISABLED_TARGETS=(HWY_AVX3|HWY_AVX3_DL|'
+                'HWY_AVX3_ZEN4|HWY_AVX3_SPR|HWY_AVX10_2)')
 
         # On Windows, a Bazel server left running after the build keeps open
         # handles in its working directory (the LiteRT-LM checkout) and in

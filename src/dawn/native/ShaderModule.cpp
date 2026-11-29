@@ -1006,8 +1006,8 @@ ResultOrValError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint
         BoolName boolNames[] = {
             {&entryPoint.front_facing_used, "front_facing"},
             {&entryPoint.input_sample_mask_used, "sample_mask"},
-            {&entryPoint.sample_index_used, "sample_index_used"},
-            {&entryPoint.primitive_index_used, "primitive_index_used"},
+            {&entryPoint.sample_index_used, "sample_index"},
+            {&entryPoint.primitive_index_used, "primitive_index"},
             {&entryPoint.subgroup_invocation_id_used, "subgroup_invocation_id"},
             {&entryPoint.subgroup_size_used, "subgroup_size"},
         };
@@ -1714,7 +1714,9 @@ MaybeValError ValidateSubgroupMatrixConfiguration(const tint::SubgroupMatrixInfo
                (wgpu_type == wgpu::SubgroupMatrixComponentType::I32 &&
                 tint_type == tint::SubgroupMatrixType::kI32) ||
                (wgpu_type == wgpu::SubgroupMatrixComponentType::U32 &&
-                tint_type == tint::SubgroupMatrixType::kU32);
+                tint_type == tint::SubgroupMatrixType::kU32) ||
+               (wgpu_type == wgpu::SubgroupMatrixComponentType::Bf16 &&
+                tint_type == tint::SubgroupMatrixType::kBF16);
     };
 
     auto SubgroupTypeToString = [](tint::SubgroupMatrixType type) -> std::string {
@@ -1731,6 +1733,8 @@ MaybeValError ValidateSubgroupMatrixConfiguration(const tint::SubgroupMatrixInfo
                 return "i32";
             case tint::SubgroupMatrixType::kU32:
                 return "u32";
+            case tint::SubgroupMatrixType::kBF16:
+                return "bf16";
             default:
                 DAWN_UNREACHABLE();
         }

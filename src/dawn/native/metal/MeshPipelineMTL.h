@@ -35,7 +35,10 @@
 #include "src/dawn/common/NSRef.h"
 #include "src/dawn/native/BindingInfo.h"
 #include "src/dawn/native/Error.h"
+#include "src/dawn/native/IntegerTypes.h"
 #include "src/dawn/native/PerStage.h"
+#include "src/dawn/native/metal/PipelineLayoutMTL.h"
+#include "src/utils/span.h"
 
 namespace dawn::native::metal {
 
@@ -48,17 +51,18 @@ class MeshPipeline {
     ResultOrUnknownError<NSPRef<id<MTLRenderPipelineState>>> Initialize(
         RenderPipeline* pipeline,
         MTLRenderPipelineDescriptor* rasterDescriptor);
-    void ApplyBindings(id<MTLRenderCommandEncoder> encoder,
-                       BindGroupIndex groupIndex,
-                       BindGroup* group,
-                       ityp::span<BindingIndex, uint32_t> dynamicOffsets) const;
+    void ApplyBindings(
+        id<MTLRenderCommandEncoder> encoder,
+        BindGroupIndex groupIndex,
+        BindGroup* group,
+        ityp::span<DynamicOffsetsIndex, const BufferDynamicOffset> dynamicOffsets) const;
     void Draw(id<MTLRenderCommandEncoder> encoder, MTLSize groupCount) const;
     uint64_t GetMaxTaskGroups() const;
 
   private:
     struct BufferSlot {
         BindingIndex binding;
-        uint32_t metalIndex;
+        MetalBufferIndex metalIndex;
         bool dynamic;
     };
     PerStage<PerBindGroup<std::vector<BufferSlot>>> mBindings;

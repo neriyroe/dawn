@@ -25,17 +25,16 @@ macros:
 
 ## Building
 
-The `tint_wgsl_fuzzer` target can be built with either CMake or GN:
+Tint fuzzers are built with GN only (CMake and Bazel fuzzer builds are not
+supported).
 
-- CMake: Define `TINT_BUILD_FUZZERS=1` (pass `-DTINT_BUILD_FUZZERS=1`
-  to `cmake`)
-- GN: Define `use_libfuzzer = true` in `args.gn`.
+To build `tint_wgsl_fuzzer`, define `use_libfuzzer = true` (or
+`use_centipede = true` to use the
+[Centipede](https://github.com/google/fuzztest/tree/main/centipede) fuzzing
+engine) in `args.gn`.
 
-Building `tint_ir_fuzzer` requires additional flags to be set:
-
-- CMake: Define `TINT_BUILD_IR_BINARY=1` (pass
-  `-DTINT_BUILD_IR_BINARY=1` to `cmake`)
-- GN: Define `tint_build_ir_binary = true` in `args.gn`.
+Building `tint_ir_fuzzer` additionally requires defining
+`tint_build_ir_binary = true` in `args.gn`.
 
 ### Building Mesa fuzzers
 
@@ -51,12 +50,12 @@ fuzzing pass and passing it to Mesa's software Vulkan driver
   x64 (`linux-amd64`), because the custom Mesa build rules and prebuilt
   dependencies (`third_party/llvm-dev` and `third_party/zstd`) only
   target Linux x86-64.
-- **Vulkan only:** Dawn's custom GN and CMake build rules only build
+- **Vulkan only:** Dawn's custom GN build rules only build
   Mesa's software Vulkan driver (Lavapipe). OpenGL and other Mesa
   drivers or APIs are not supported.
 - **No MSan:** Building Mesa with MemorySanitizer (`is_msan = true` in
-  GN or `DAWN_ENABLE_MSAN=1` in CMake) is not supported, as the
-  prebuilt dependencies are not instrumented for MSan.
+  GN) is not supported, as the prebuilt dependencies are not instrumented
+  for MSan.
 
 1. Add `"checkout_mesa": True` to `custom_vars` in your `.gclient` file
    (this is disabled by default, including in
@@ -78,19 +77,39 @@ fuzzing pass and passing it to Mesa's software Vulkan driver
    gclient sync
    ```
 
-2. Enable the Mesa and Vulkan fuzzer build flags in addition to the
-   base fuzzer flags above (plus the IR binary flag if building
+2. Enable the Mesa and Vulkan fuzzer build flags in `args.gn` in addition to the
+   base fuzzer flags above (plus `tint_build_ir_binary = true` if building
    `tint_ir_mesa_fuzzer`):
 
-   - CMake: Define `TINT_BUILD_MESA=1` and
-     `TINT_BUILD_FUZZER_VULKAN_SUPPORT=1` (pass
-     `-DTINT_BUILD_MESA=1 -DTINT_BUILD_FUZZER_VULKAN_SUPPORT=1` to
-     `cmake`; requires the Clang toolchain).
-   - GN: Define `tint_build_mesa = true` and
-     `tint_build_fuzzer_vulkan_support = true` in `args.gn` (in GN,
-     `tint_build_fuzzer_vulkan_support` defaults to `tint_build_mesa`,
-     but setting both explicitly is required by tools such as
-     `tools/run fuzz experiment`).
+   Define `tint_build_mesa = true` and `tint_build_fuzzer_vulkan_support = true`
+   in `args.gn` (`tint_build_fuzzer_vulkan_support` defaults to
+   `tint_build_mesa`, but setting both explicitly is required by tools such as
+   `tools/run fuzz experiment`).
+
+### Building FuzzTest prototype fuzzers
+
+Tint includes experimental [FuzzTest](https://github.com/google/fuzztest)
+prototype targets built in libFuzzer compatibility mode alongside the existing
+libFuzzer binaries. These targets are disabled by default and are not run on
+ClusterFuzz.
+
+1. Ensure dependencies are synced (for example via `gclient sync`).
+
+2. Enable the FuzzTest prototype build flag in `args.gn` in addition to the base
+   fuzzer flags above:
+
+   Define `tint_build_fuzztest = true` alongside `use_libfuzzer = true` or
+   `use_centipede = true` in `args.gn`.
+
+3. Build and verify the prototype FuzzTest binary (`tint_stub_fuzztest`):
+
+   ```bash
+   # List available fuzz tests in the binary:
+   out/Fuzzer/tint_stub_fuzztest --list_fuzz_tests=true
+
+   # Run a specific fuzz test in libFuzzer compatibility mode:
+   out/Fuzzer/tint_stub_fuzztest --fuzz=StubFuzzTest.WgslGrammar -runs=100
+   ```
 
 ## Running fuzzers
 
@@ -143,6 +162,59 @@ is currently no facility to detect that an explicit input directory
 contains .wgsl files that need converting to .tirb files.
 
 See below for how to generate the corpus locally
+
+### Fuzzing with Centipede
+
+In standalone GN builds, Tint fuzzers can be built and run with
+[Centipede](https://github.com/google/fuzztest/tree/main/centipede) instead of
+libFuzzer by setting `use_centipede = true` in `args.gn` (instead of
+`use_libfuzzer = true`), or by running:
+
+```bash
+tools/setup-build gn release fuzz=centipede
+```
+
+Standalone Centipede builds embed FuzzTest's built-in Centipede engine directly
+into each Tint fuzzer binary (no separate `centipede` binary is required):
+
+```bash
+autoninja -C out/Centipede fuzzers
+```
+
+The `tools/run fuzz` helper (`run`, `check`, `triage`, and `bisect`)
+automatically detects Centipede build directories from `args.gn` and invokes
+the fuzzer binaries directly with the appropriate flags:
+
+```bash
+tools/run fuzz run -build out/Centipede
+tools/run fuzz check -build out/Centipede
+```
+
+To fuzz directly with the built-in Centipede engine:
+
+```bash
+# WGSL fuzzer:
+out/Centipede/tint_wgsl_fuzzer \
+  --fuzz=LLVMFuzzer.TestOneInput \
+  --stack_limit_kb=0 \
+  --llvm_fuzzer_wrapper_corpus_dir=out/Centipede/wgsl_corpus \
+  --llvm_fuzzer_wrapper_dict_file=src/tint/cmd/fuzz/wgsl/dictionary.txt
+
+# IR fuzzer:
+out/Centipede/tint_ir_fuzzer \
+  --fuzz=LLVMFuzzer.TestOneInput \
+  --stack_limit_kb=0 \
+  --llvm_fuzzer_wrapper_corpus_dir=out/Centipede/ir_corpus
+```
+
+Tint's custom fuzzer flags (such as `--filter=hlsl` or `--verbose`) can be
+passed directly alongside the FuzzTest flags.
+
+To replay individual testcase files directly:
+
+```bash
+out/Centipede/tint_wgsl_fuzzer --verbose path/to/testcase.wgsl
+```
 
 ### Generating fuzzer corpora
 

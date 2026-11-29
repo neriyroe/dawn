@@ -235,12 +235,13 @@ wgpu::BufferUsage ComputeInternalBufferUsages(const DeviceBase* device,
         usage |= kInternalStorageBuffer;
     }
 
-    // We also add internal storage usage for Indirect buffers for some transformations before
-    // DispatchIndirect calls on the backend (e.g. validations, support of [[num_workgroups]] on
-    // D3D12), since these transformations involve binding them as storage buffers for use in a
-    // compute pass.
+    // We also add readonly storage usage for Indirect buffers for some transformations before
+    // DrawIndirect and DispatchIndirect calls on the backend (e.g. validations, support of
+    // [[num_workgroups]] on D3D12), since these transformations involve binding them as readonly
+    // storage buffers for use in a compute pass. The indirect buffers are only read in these
+    // compute passes, so writable storage usage is not needed.
     if (usage & wgpu::BufferUsage::Indirect) {
-        usage |= kInternalStorageBuffer;
+        usage |= kReadOnlyStorageBuffer;
     }
 
     if (usage & wgpu::BufferUsage::CopyDst) {
@@ -438,6 +439,11 @@ ResultOrValError<UnpackedPtr<BufferDescriptor>> ValidateBufferDescriptor(
     const BufferDescriptor* descriptor) {
     UnpackedPtr<BufferDescriptor> unpacked;
     DAWN_TRY_ASSIGN(unpacked, ValidateAndUnpack(descriptor));
+    if (!device->IsToggleEnabled(Toggle::AllowExperimentalAPIs)) {
+        // Only the chained structs that are part of the stable ABI may be used.
+        DAWN_TRY_CONTEXT(unpacked.ValidateStable(),
+                         "validating %s with allow_experimental_apis disabled", descriptor);
+    }
 
     DAWN_TRY(ValidateBufferUsage(descriptor->usage));
 
@@ -706,6 +712,7 @@ MaybeError BufferBase::MapAtCreation() {
 ResultOrError<bool> BufferBase::MapAtCreationInternal() {
     DAWN_CHECK(mState.load(std::memory_order::acquire) == BufferState::Unmapped);
     Ref<BufferBase> stagingBuffer;
+    bool backendMapped = false;
 
     // 0-sized buffers are not supposed to be written to. Return back any non-null pointer.
     // Skip handling 0-sized buffers so we don't try to map them in the backend.
@@ -714,6 +721,7 @@ ResultOrError<bool> BufferBase::MapAtCreationInternal() {
         // MapAsync.
         if (IsCPUWritableAtCreation()) {
             DAWN_TRY(MapAtCreationImpl());
+            backendMapped = true;
         } else {
             // If any of these fail, the buffer will be deleted and replaced with an error
             // buffer. The staging buffer is used to return mappable data to initialize the
@@ -738,6 +746,7 @@ ResultOrError<bool> BufferBase::MapAtCreationInternal() {
     mMapSize = checked_cast<size_t>(mSize);
     mAllocatedMapSize = checked_cast<size_t>(GetAllocatedSize());
     mStagingBuffer = std::move(stagingBuffer);
+    mBackendMappedAtCreation = backendMapped;
     mIsMappedAtCreation = true;
     DAWN_TRY(FinalizeMap(BufferState::MappedAtCreation));
     return mStagingBuffer != nullptr;
@@ -981,11 +990,13 @@ MaybeUnknownError BufferBase::Unmap(bool forDestroy) {
                     mStagingBuffer = nullptr;
                 } else {
                     DAWN_TRY_WITH_CLEANUP(CopyFromStagingBuffer(), {
+                        mIsMappedAtCreation = true;
                         mState.store(BufferState::MappedAtCreation, std::memory_order::release);
                     });
                 }
             }
-            if (mSize != 0 && IsCPUWritableAtCreation()) {
+            if (mBackendMappedAtCreation) {
+                mBackendMappedAtCreation = false;
                 UnmapImpl(BufferState::MappedAtCreation,
                           forDestroy ? BufferState::Destroyed : BufferState::Unmapped);
             }

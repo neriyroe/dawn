@@ -218,6 +218,7 @@ set(end2end_sources
     "end2end/ShaderF16Tests.cpp"
     "end2end/ShaderIOPolyfillTests.cpp"
     "end2end/ShaderModuleCachingTests.cpp"
+    "end2end/ShaderPoisonTests.cpp"
     "end2end/ShaderPrintTests.cpp"
     "end2end/ShaderTests.cpp"
     "end2end/ShaderValidationTests.cpp"
@@ -401,6 +402,7 @@ endif()
 
 if (DAWN_ENABLE_D3D12)
     list(APPEND whitebox_sources
+        "white_box/D3D12BufferPersistentMappingTests.cpp"
         "white_box/D3D12DescriptorHeapTests.cpp"
         "white_box/D3D12IndirectDrawBatchingTests.cpp"
         "white_box/D3D12ResidencyTests.cpp"
@@ -634,6 +636,7 @@ set(unittest_sources
     "unittests/EnumMaskIteratorTests.cpp"
     "unittests/EnumeratorTests.cpp"
     "unittests/ErrorTests.cpp"
+    "unittests/ExternalTextureParamsTests.cpp"
     "unittests/FeatureTests.cpp"
     "unittests/GPUInfoTests.cpp"
     "unittests/GetProcAddressTests.cpp"
@@ -727,6 +730,7 @@ set(unittest_sources
     "unittests/validation/ResourceUsageTrackingTests.cpp"
     "unittests/validation/SamplerValidationTests.cpp"
     "unittests/validation/ShaderModuleValidationTests.cpp"
+    "unittests/validation/StableInstanceValidationTests.cpp"
     "unittests/validation/StorageTextureValidationTests.cpp"
     "unittests/validation/TexelBufferValidationTests.cpp"
     "unittests/validation/TextureSubresourceTests.cpp"

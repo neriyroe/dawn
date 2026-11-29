@@ -1035,18 +1035,23 @@ fn ep_func() {}
     auto result = inspector.GetEntryPoints();
 
     ASSERT_EQ(1u, result.size());
+    // This is sorted according to member declaration order.
     EXPECT_FALSE(result[0].input_sample_mask_used);
     EXPECT_FALSE(result[0].output_sample_mask_used);
     EXPECT_FALSE(result[0].front_facing_used);
     EXPECT_FALSE(result[0].sample_index_used);
     EXPECT_FALSE(result[0].num_workgroups_used);
     EXPECT_FALSE(result[0].frag_depth_used);
+    EXPECT_FALSE(result[0].frag_position_used);
+    EXPECT_FALSE(result[0].vertex_index_used);
+    EXPECT_FALSE(result[0].instance_index_used);
     EXPECT_FALSE(result[0].fine_derivative_builtin_used);
     EXPECT_FALSE(result[0].primitive_index_used);
     EXPECT_FALSE(result[0].view_index_used);
     EXPECT_FALSE(result[0].subgroup_invocation_id_used);
     EXPECT_FALSE(result[0].subgroup_size_used);
     EXPECT_FALSE(result[0].global_invocation_index_used);
+    EXPECT_FALSE(result[0].workgroup_index_used);
 }
 
 TEST_F(InspectorGetEntryPointTest, InputSampleMaskSimpleReferenced) {
@@ -1423,6 +1428,150 @@ fn ep_func() -> out_struct {
 
     ASSERT_EQ(1u, result.size());
     EXPECT_TRUE(result[0].frag_depth_used);
+}
+
+TEST_F(InspectorGetEntryPointTest, FragPositionSimpleReferenced) {
+    auto* src = R"(
+@fragment
+fn ep_func(@builtin(position) p: vec4f) -> @location(0) f32 {
+  return 0f;
+}
+)";
+    Inspector& inspector = Initialize(src);
+
+    auto result = inspector.GetEntryPoints();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_TRUE(result[0].frag_position_used);
+}
+
+TEST_F(InspectorGetEntryPointTest, FragPositionSimpleReferencedEarly) {
+    auto* src = R"(
+@fragment
+fn ep_func(@builtin(position) p: vec4f, @location(0) a: f32) -> @location(0) f32 {
+  return 0f;
+}
+)";
+    Inspector& inspector = Initialize(src);
+
+    auto result = inspector.GetEntryPoints();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_TRUE(result[0].frag_position_used);
+}
+
+TEST_F(InspectorGetEntryPointTest, FragPositionStructReferenced) {
+    auto* src = R"(
+struct in_struct {
+  @builtin(position) inner_frag_pos: vec4f,
+}
+@fragment
+fn ep_func(in: in_struct) -> @location(0) f32 {
+  return 0f;
+}
+)";
+    Inspector& inspector = Initialize(src);
+
+    auto result = inspector.GetEntryPoints();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_TRUE(result[0].frag_position_used);
+}
+
+TEST_F(InspectorGetEntryPointTest, VertexIndexSimpleReferenced) {
+    auto* src = R"(
+@vertex
+fn ep_func(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(1);
+}
+)";
+    Inspector& inspector = Initialize(src);
+
+    auto result = inspector.GetEntryPoints();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_TRUE(result[0].vertex_index_used);
+}
+
+TEST_F(InspectorGetEntryPointTest, VertexIndexSimpleReferencedEarly) {
+    auto* src = R"(
+@vertex
+fn ep_func(@builtin(vertex_index) i: u32, @location(0) a: f32) -> @builtin(position) vec4f {
+  return vec4f(1);
+}
+)";
+    Inspector& inspector = Initialize(src);
+
+    auto result = inspector.GetEntryPoints();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_TRUE(result[0].vertex_index_used);
+}
+
+TEST_F(InspectorGetEntryPointTest, VertexIndexStructReferenced) {
+    auto* src = R"(
+struct in_struct {
+  @builtin(instance_index) i: u32,
+}
+@vertex
+fn ep_func(in: in_struct) -> @builtin(position) vec4f {
+  return vec4f(1);
+}
+)";
+    Inspector& inspector = Initialize(src);
+
+    auto result = inspector.GetEntryPoints();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_TRUE(result[0].instance_index_used);
+}
+
+TEST_F(InspectorGetEntryPointTest, InstanceIndexSimpleReferenced) {
+    auto* src = R"(
+@vertex
+fn ep_func(@builtin(instance_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(1);
+}
+)";
+    Inspector& inspector = Initialize(src);
+
+    auto result = inspector.GetEntryPoints();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_TRUE(result[0].instance_index_used);
+}
+
+TEST_F(InspectorGetEntryPointTest, InstanceIndexSimpleReferencedEarly) {
+    auto* src = R"(
+@vertex
+fn ep_func(@builtin(instance_index) i: u32, @location(0) a: f32) -> @builtin(position) vec4f {
+  return vec4f(1);
+}
+)";
+    Inspector& inspector = Initialize(src);
+
+    auto result = inspector.GetEntryPoints();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_TRUE(result[0].instance_index_used);
+}
+
+TEST_F(InspectorGetEntryPointTest, InstanceIndexStructReferenced) {
+    auto* src = R"(
+struct in_struct {
+  @builtin(vertex_index) i: u32,
+}
+@vertex
+fn ep_func(in: in_struct) -> @builtin(position) vec4f {
+  return vec4f(1);
+}
+)";
+    Inspector& inspector = Initialize(src);
+
+    auto result = inspector.GetEntryPoints();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_TRUE(result[0].vertex_index_used);
 }
 
 TEST_F(InspectorGetEntryPointTest, DpdxFineDirectlyUsed) {
@@ -2914,12 +3063,99 @@ fn foo(p : ptr<storage, buffer, read_write>) {
     EXPECT_EQ(16u, result[0].size);
 }
 
+TEST_F(InspectorGetResourceBindingsTest, UnsizedBuffer_Direct_SmallAndLarge) {
+    auto* src = R"(
+@group(0) @binding(0) var<storage, read_write> buf : buffer;
+@compute @workgroup_size(1)
+fn ep() {
+  let small = bufferView<u32>(&buf, 0u);
+  let large = bufferView<array<u32, 128>>(&buf, 0u);
+}
+)";
+
+    Inspector& inspector = Initialize(src);
+    auto result = inspector.GetResourceBindings("ep");
+    ASSERT_FALSE(inspector.has_error()) << inspector.error();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_EQ(ResourceBinding::ResourceType::kStorageBuffer, result[0].resource_type);
+    EXPECT_EQ(512u, result[0].size);
+}
+
+TEST_F(InspectorGetResourceBindingsTest, UnsizedBuffer_Direct_LargeAndSmall) {
+    auto* src = R"(
+@group(0) @binding(0) var<storage, read_write> buf : buffer;
+@compute @workgroup_size(1)
+fn ep() {
+  let large = bufferView<array<u32, 128>>(&buf, 0u);
+  let small = bufferView<u32>(&buf, 0u);
+}
+)";
+
+    Inspector& inspector = Initialize(src);
+    auto result = inspector.GetResourceBindings("ep");
+    ASSERT_FALSE(inspector.has_error()) << inspector.error();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_EQ(ResourceBinding::ResourceType::kStorageBuffer, result[0].resource_type);
+    EXPECT_EQ(512u, result[0].size);
+}
+
+TEST_F(InspectorGetResourceBindingsTest, UnsizedBuffer_Indirect_SmallAndLarge) {
+    auto* src = R"(
+@group(0) @binding(0) var<storage, read_write> buf : buffer;
+fn indirect(p : ptr<storage, buffer, read_write>) {
+  let small = bufferView<u32>(p, 0u);
+  let large = bufferView<array<u32, 128>>(p, 0u);
+}
+@compute @workgroup_size(1)
+fn ep() {
+  indirect(&buf);
+}
+)";
+
+    Inspector& inspector = Initialize(src);
+    auto result = inspector.GetResourceBindings("ep");
+    ASSERT_FALSE(inspector.has_error()) << inspector.error();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_EQ(ResourceBinding::ResourceType::kStorageBuffer, result[0].resource_type);
+    EXPECT_EQ(512u, result[0].size);
+}
+
+TEST_F(InspectorGetResourceBindingsTest, UnsizedBuffer_Indirect_LargeAndSmall) {
+    auto* src = R"(
+@group(0) @binding(0) var<storage, read_write> buf : buffer;
+fn indirect(p : ptr<storage, buffer, read_write>) {
+  let large = bufferView<array<u32, 128>>(p, 0u);
+  let small = bufferView<u32>(p, 0u);
+}
+@compute @workgroup_size(1)
+fn ep() {
+  indirect(&buf);
+}
+)";
+
+    Inspector& inspector = Initialize(src);
+    auto result = inspector.GetResourceBindings("ep");
+    ASSERT_FALSE(inspector.has_error()) << inspector.error();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_EQ(ResourceBinding::ResourceType::kStorageBuffer, result[0].resource_type);
+    EXPECT_EQ(512u, result[0].size);
+}
+
 TEST_F(InspectorGetResourceBindingsTest, SubgroupMatrix_Direct) {
     auto* src = R"(
 enable chromium_experimental_subgroup_matrix;
-@group(0) @binding(0) var<storage> v : array<f32>;
+enable f16;
+@group(0) @binding(0) var<storage> v1 : array<f32>;
+@group(0) @binding(1) var<storage> v2 : array<f32>;
+@group(0) @binding(2) var<storage> v3 : array<f32>;
 @compute @workgroup_size(16) fn ep() {
-  _ = subgroupMatrixLoad<subgroup_matrix_left<f32, 8, 8>, col_major>(&v, 0, 8);
+  _ = subgroupMatrixLoad<subgroup_matrix_left<f32, 8, 8>, col_major>(&v1, 0, 8);
+  _ = subgroupMatrixLoad<subgroup_matrix_left<f16, 8, 8>, col_major>(&v2, 0, 4);
+  _ = subgroupMatrixLoad<subgroup_matrix_left<bf16, 8, 8>, col_major>(&v3, 0, 4);
 }
     )";
 
@@ -2927,9 +3163,13 @@ enable chromium_experimental_subgroup_matrix;
     auto result = inspector.GetResourceBindings("ep");
     ASSERT_FALSE(inspector.has_error()) << inspector.error();
 
-    ASSERT_EQ(1u, result.size());
+    ASSERT_EQ(3u, result.size());
     EXPECT_EQ(ResourceBinding::ResourceType::kReadOnlyStorageBuffer, result[0].resource_type);
     EXPECT_EQ(256u, result[0].size);
+    EXPECT_EQ(ResourceBinding::ResourceType::kReadOnlyStorageBuffer, result[1].resource_type);
+    EXPECT_EQ(128u, result[1].size);
+    EXPECT_EQ(ResourceBinding::ResourceType::kReadOnlyStorageBuffer, result[2].resource_type);
+    EXPECT_EQ(128u, result[2].size);
 }
 
 TEST_F(InspectorGetResourceBindingsTest, SubgroupMatrix_Indirect) {
@@ -3217,6 +3457,104 @@ enable chromium_experimental_subgroup_matrix;
   _ = subgroupMatrixLoad<subgroup_matrix_left<u32, 16, 16>, col_major>(p, 0, 16);
 }
     )";
+
+    Inspector& inspector = Initialize(src);
+    auto result = inspector.GetResourceBindings("ep");
+    ASSERT_FALSE(inspector.has_error()) << inspector.error();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_EQ(ResourceBinding::ResourceType::kReadOnlyStorageBuffer, result[0].resource_type);
+    EXPECT_EQ(1024u, result[0].size);
+}
+
+TEST_F(InspectorGetResourceBindingsTest, SubgroupMatrix_Indirect_SmallAndLarge) {
+    auto* src = R"(
+enable chromium_experimental_subgroup_matrix;
+@group(0) @binding(0) var<storage> v : array<f32>;
+fn indirect(p : ptr<storage, array<f32>, read>) {
+  let small = subgroupMatrixLoad<subgroup_matrix_left<f32, 8, 8>, col_major>(p, 0u, 8u);
+  let large = subgroupMatrixLoad<subgroup_matrix_left<f32, 16, 16>, row_major>(p, 0u, 16u);
+}
+@compute @workgroup_size(1)
+fn ep() {
+  indirect(&v);
+}
+)";
+
+    Inspector& inspector = Initialize(src);
+    auto result = inspector.GetResourceBindings("ep");
+    ASSERT_FALSE(inspector.has_error()) << inspector.error();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_EQ(ResourceBinding::ResourceType::kReadOnlyStorageBuffer, result[0].resource_type);
+    EXPECT_EQ(1024u, result[0].size);
+}
+
+TEST_F(InspectorGetResourceBindingsTest, SubgroupMatrix_Indirect_LargeAndSmall) {
+    auto* src = R"(
+enable chromium_experimental_subgroup_matrix;
+@group(0) @binding(0) var<storage> v : array<f32>;
+fn indirect(p : ptr<storage, array<f32>, read>) {
+  let large = subgroupMatrixLoad<subgroup_matrix_left<f32, 16, 16>, row_major>(p, 0u, 16u);
+  let small = subgroupMatrixLoad<subgroup_matrix_left<f32, 8, 8>, col_major>(p, 0u, 8u);
+}
+@compute @workgroup_size(1)
+fn ep() {
+  indirect(&v);
+}
+)";
+
+    Inspector& inspector = Initialize(src);
+    auto result = inspector.GetResourceBindings("ep");
+    ASSERT_FALSE(inspector.has_error()) << inspector.error();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_EQ(ResourceBinding::ResourceType::kReadOnlyStorageBuffer, result[0].resource_type);
+    EXPECT_EQ(1024u, result[0].size);
+}
+
+TEST_F(InspectorGetResourceBindingsTest, SubgroupMatrix_Indirect_SmallAndLargeFuncs) {
+    auto* src = R"(
+enable chromium_experimental_subgroup_matrix;
+@group(0) @binding(0) var<storage> v : array<f32>;
+fn small(p : ptr<storage, array<f32>, read>) {
+  let s = subgroupMatrixLoad<subgroup_matrix_left<f32, 8, 8>, col_major>(p, 0u, 8u);
+}
+fn large(p : ptr<storage, array<f32>, read>) {
+  let l = subgroupMatrixLoad<subgroup_matrix_left<f32, 16, 16>, row_major>(p, 0u, 16u);
+}
+@compute @workgroup_size(1)
+fn ep() {
+  small(&v);
+  large(&v);
+}
+)";
+
+    Inspector& inspector = Initialize(src);
+    auto result = inspector.GetResourceBindings("ep");
+    ASSERT_FALSE(inspector.has_error()) << inspector.error();
+
+    ASSERT_EQ(1u, result.size());
+    EXPECT_EQ(ResourceBinding::ResourceType::kReadOnlyStorageBuffer, result[0].resource_type);
+    EXPECT_EQ(1024u, result[0].size);
+}
+
+TEST_F(InspectorGetResourceBindingsTest, SubgroupMatrix_Indirect_LargeAndSmallFuncs) {
+    auto* src = R"(
+enable chromium_experimental_subgroup_matrix;
+@group(0) @binding(0) var<storage> v : array<f32>;
+fn large(p : ptr<storage, array<f32>, read>) {
+  let l = subgroupMatrixLoad<subgroup_matrix_left<f32, 16, 16>, row_major>(p, 0u, 16u);
+}
+fn small(p : ptr<storage, array<f32>, read>) {
+  let s = subgroupMatrixLoad<subgroup_matrix_left<f32, 8, 8>, col_major>(p, 0u, 8u);
+}
+@compute @workgroup_size(1)
+fn ep() {
+  large(&v);
+  small(&v);
+}
+)";
 
     Inspector& inspector = Initialize(src);
     auto result = inspector.GetResourceBindings("ep");
@@ -4814,6 +5152,7 @@ TEST_F(InspectorTextureTest, TextureLoadMultipleInEP) {
 @group(1) @binding(4) var tex2: texture_multisampled_2d<f32>;
 @group(0) @binding(1) var tex3: texture_2d<f32>;
 @group(0) @binding(8) var tex4: texture_external;
+@group(0) @binding(9) var tex5: texture_storage_2d<rgba8unorm, read>;
 
 @compute @workgroup_size(1)
 fn main() {
@@ -4821,6 +5160,7 @@ fn main() {
   let num2 = textureLoad(tex2, vec2(0, 0), 0);
   let num3 = textureLoad(tex3, vec2(0, 0), 0);
   let num4 = textureLoad(tex4, vec2(0, 0));
+  let num5 = textureLoad(tex5, vec2(0, 0));
 })";
 
     Inspector& inspector = Initialize(shader);

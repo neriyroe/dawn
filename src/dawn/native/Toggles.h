@@ -68,6 +68,8 @@ enum class Toggle {
     DisableRobustness,
     MetalEnableVertexPulling,
     AllowUnsafeAPIs,
+    AllowExperimentalAPIs,
+    WebViewInstance,
     FlushBeforeClientWaitSync,
     UseTempBufferInSmallFormatTextureToTextureCopyFromGreaterToLessMipLevel,
     EmitHLSLDebugSymbols,
@@ -131,7 +133,6 @@ enum class Toggle {
     UseBlitForSintTextureToBufferCopy,
     VulkanSplitBufferTextureCopyForArrayLayers,
     VulkanForceAlphaWriteForAlphaToCoverage,
-    SplitBufferTextureCopyForOversizedRow,
     GLUseArrayLengthFromImmediate,
     D3D11DisableCPUUploadBuffers,
     UseT2B2TForSRGBTextureCopy,
@@ -205,7 +206,6 @@ enum class Toggle {
     VulkanReplaceUnsignedCompareZero,
     VulkanUseCooperativeMatrixRobustBufferAccess,
     MetalEnableTensors,
-    AllowAlphaToCoverageNotBlendable,
     GLHoistConstantArrayInitializers,
     UseSpirvMaximalReconvergence,
     UseSpirvSubgroupUniformControlFlow,
@@ -229,17 +229,29 @@ enum class Toggle {
     D3D11DisableFence,
     D3D11DelayFlushToGPU,
     D3D11UseDiscardView,
+    BackendPipelineDeferredCreation,
     IgnoreImportedAHardwareBufferVulkanImageSize,
     GLAllowContextOnMultiThreads,
     GLDefer,
     DisableTransientAttachment,
     AutoMapBackendBuffer,
+    PolyfillBoolVecDynamicLoad,
     PolyfillBoolVecDynamicStore,
     VulkanRelaxMaxInterStageShaderVariables,
     Limit3DTexturePotFootprintTo4GB,
     LimitMaxTextureBytesTo1MB,
     VulkanUseDescriptorUpdateTemplate,
     D3D12DisableRelaxedBufferTextureCopyAlignmentForCompressedFormats,
+    GLLimitTextureImageUnitsTo13,
+    ClearDepthWithDraw,
+    VulkanScalarizeClipDistances,
+    MetalPolyfillExtractBits,
+    D3D12PersistentlyMapBuffersAndClearBufferBeforeDestroy,
+    VulkanGuardSampleRateFragmentShaders,
+    SpirvFloatControls2,
+    SpirvFloatControls32bit,
+    SpirvFloatControls16bit,
+    VulkanPolyfillNestedAggregateConstruct,
 
     EnumCount,
     InvalidEnum = EnumCount,
@@ -296,7 +308,7 @@ class TogglesState {
     // inherited to all later stage as forced.
     void ForceSet(Toggle toggle, bool enabled);
 
-    // Set a toggle of any stage for testing propose. Return *this to allow method chaining
+    // Set a toggle of any stage for testing purpose. Return *this to allow method chaining
     // manner.
     TogglesState& SetForTesting(Toggle toggle, bool enabled, bool forced);
 

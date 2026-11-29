@@ -42,7 +42,6 @@
 #include "src/dawn/native/opengl/DisplayEGL.h"
 #include "src/dawn/native/opengl/SwapChainEGL.h"
 #include "src/dawn/native/opengl/UtilsGL.h"
-#include "src/utils/compiler.h"
 
 namespace dawn::native::opengl {
 
@@ -61,11 +60,11 @@ const Vendor kVendors[] = {{"ATI", gpu_info::kVendorID_AMD},
                            {"Qualcomm", gpu_info::kVendorID_QualcommPCI},
                            {"Samsung", gpu_info::kVendorID_Samsung}};
 
-uint32_t GetVendorIdFromVendors(const char* vendor) {
+uint32_t GetVendorIdFromVendors(std::string_view vendor) {
     uint32_t vendorId = 0;
     for (const auto& it : kVendors) {
         // Matching vendor name with vendor string
-        if (DAWN_UNSAFE_TODO(strstr(vendor, it.vendorName)) != nullptr) {
+        if (vendor.find(it.vendorName) != std::string_view::npos) {
             vendorId = it.vendorId;
             break;
         }
@@ -186,14 +185,15 @@ MaybeError PhysicalDevice::InitializeImpl() {
 
     // Workaroud to find vendor id from vendor name
     const char* vendor = reinterpret_cast<const char*>(mFunctions.GetString(GL_VENDOR));
-    mVendorId = GetVendorIdFromVendors(vendor);
+    mVendorId = vendor != nullptr ? GetVendorIdFromVendors(vendor) : 0;
     // Workaround to find device id from ANGLE render string
     if (mName.find("ANGLE") == 0) {
         mDeviceId = GetDeviceIdFromRender(mName);
     }
 
-    mDriverDescription = std::string("OpenGL version ") +
-                         reinterpret_cast<const char*>(mFunctions.GetString(GL_VERSION));
+    mDriverDescription = absl::StrFormat(
+        "OpenGL version %s on %s", reinterpret_cast<const char*>(mFunctions.GetString(GL_VERSION)),
+        reinterpret_cast<const char*>(mFunctions.GetString(GL_RENDERER)));
 
     if (mName.find("SwiftShader") != std::string::npos) {
         mAdapterType = wgpu::AdapterType::CPU;
@@ -431,7 +431,12 @@ MaybeError PhysicalDevice::InitializeSupportedLimitsImpl(CombinedLimits* limits)
 }
 
 void PhysicalDevice::SetupBackendAdapterToggles(dawn::platform::Platform* platform,
-                                                TogglesState* adapterToggles) const {}
+                                                TogglesState* adapterToggles) const {
+    // (crbug.com/580872855): PowerVR drivers have memory safety issues with shaders using more
+    // than 13 texture image units.
+    adapterToggles->Default(Toggle::GLLimitTextureImageUnitsTo13,
+                            mVendorId == gpu_info::kVendorID_ImgTec);
+}
 
 void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platform,
                                                TogglesState* deviceToggles) const {
@@ -523,18 +528,20 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
     deviceToggles->Default(Toggle::Limit3DTexturePotFootprintTo4GB,
                            mVendorId == gpu_info::kVendorID_ImgTec);
 
-    // Workaround hardware/driver limitations on ARM Mali (crbug.com/569161611),
-    // ImgTec PowerVR (crbug.com/529867799), Intel (crbug.com/481934465), and
-    // Qualcomm Adreno (crbug.com/380487895) where buffer<->texture copies with a
-    // large row pitch overflow or wrap around.
-    if (gpu_info::IsARM(mVendorId) || gpu_info::IsImgTec(mVendorId) ||
-        gpu_info::IsIntel(mVendorId) || gpu_info::IsQualcommPCI(mVendorId)) {
-        deviceToggles->Default(Toggle::SplitBufferTextureCopyForOversizedRow, true);
-    }
-
     // (crbug.com/569195060): Driver crash evaluating structure constructors containing arrays.
     deviceToggles->Default(Toggle::GLHoistConstantArrayInitializers,
                            mVendorId == gpu_info::kVendorID_ImgTec);
+
+    // (crbug.com/379551588): The ARM Mali shader compiler has memory safety issues when
+    // compiling pack4x8snorm/pack4x8unorm/unpack4x8snorm/unpack4x8unorm. The Vulkan backend
+    // polyfills them on every ARM proprietary driver; do the same for the GL(ES) backend, which
+    // is the default WebGPU compat adapter on Android 10/11 Mali devices.
+    deviceToggles->Default(Toggle::PolyfillPackUnpack4x8Norm, gpu_info::IsARM(mVendorId));
+
+    // crbug.com/587337006: Qualcomm's shader compiler fails on some dynamically indexed reads of
+    // boolean vectors.
+    // TODO(crbug.com/587337006): Gate this on driver version once a fixed driver is available.
+    deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, gpu_info::IsQualcommPCI(mVendorId));
 
     // Enable the integer range analysis for shader robustness by default if the corresponding
     // platform feature is enabled.

@@ -140,7 +140,7 @@ class EventLoopTest : public test::V8IsolateTest {
   private:
     static void Record(const v8::FunctionCallbackInfo<v8::Value>& info) {
         auto* log = static_cast<std::vector<std::string>*>(
-            info.DataV2().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
+            info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
         v8::String::Utf8Value name(info.GetIsolate(), info[0]);
         log->emplace_back(*name != nullptr ? *name : "");
     }
@@ -365,6 +365,22 @@ TEST_F(EventLoopTest, StopFromInsideATaskAbandonsTheRemainingImmediates) {
 
     EXPECT_EQ(loop.RunOneIteration(), IterationResult::kStopped);
     EXPECT_EQ(Join(order), "first");
+}
+
+TEST_F(EventLoopTest, ClearDropsQueuedImmediatesAndTimers) {
+    TestEventLoop loop(isolate_, platform_);
+    bool ran = false;
+
+    loop.PostTask([&] { ran = true; });
+    loop.PostDelayedTask([&] { ran = true; }, milliseconds(10));
+    ASSERT_TRUE(loop.NextDueTime().has_value());
+
+    loop.Clear();
+    EXPECT_FALSE(loop.NextDueTime().has_value());
+
+    loop.AdvanceBy(milliseconds(10));
+    EXPECT_EQ(loop.RunOneIteration(), IterationResult::kIdle);
+    EXPECT_FALSE(ran);
 }
 
 // Run() sleeps against the real clock, so the tests below use a plain EventLoop with delays short

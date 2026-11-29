@@ -47,12 +47,6 @@ constexpr uint64_t kRingBufferSize = 16ULL * 1024 * 1024;
 constexpr uint64_t kIdleStagingCap = 64ULL * 1024 * 1024;
 // The most staging copies in flight hold before a write waits: a driver keeps a freed staging buffer's pages resident.
 constexpr uint64_t kStagingInFlightCap = 64ULL * 1024 * 1024;
-
-// A size the pool can keep rounds up to its power of two, so later uploads of the class reuse it.
-uint64_t StagingSizeFor(uint64_t alignedSize) {
-    const uint64_t pooled = NextPowerOfTwo(alignedSize);
-    return pooled <= kIdleStagingCap ? pooled : alignedSize;
-}
 }  // anonymous namespace
 
 DynamicUploader::DynamicUploader(DeviceBase* device) : mDevice(device) {}
@@ -62,8 +56,9 @@ ResultOrError<UploadReservation> DynamicUploader::Reserve(uint64_t allocationSiz
     DAWN_ASSERT(mDevice->IsLockedByCurrentThreadIfNeeded());
     uint64_t alignedAllocationSize = Align(allocationSize, 8);
 
-    // Disable further sub-allocation should the request be too large.
-    if (allocationSize > kRingBufferSize) {
+    // Disable further sub-allocation should the request be too large or if the backend does not
+    // support persistently mapped staging ring buffers.
+    if (allocationSize > kRingBufferSize || !mDevice->SupportsPersistentlyMappedStagingBuffer()) {
         Ref<BufferBase> stagingBuffer;
         DAWN_TRY_ASSIGN(stagingBuffer, AcquireStaging(StagingSizeFor(alignedAllocationSize)));
 
@@ -133,6 +128,15 @@ ResultOrError<UploadReservation> DynamicUploader::Reserve(uint64_t allocationSiz
     return reservation;
 }
 
+uint64_t DynamicUploader::StagingSizeFor(uint64_t alignedSize) const {
+    // Without persistently mapped staging, no buffer returns to the pool.
+    if (!mDevice->SupportsPersistentlyMappedStagingBuffer()) {
+        return alignedSize;
+    }
+    const uint64_t pooled = NextPowerOfTwo(alignedSize);
+    return pooled <= kIdleStagingCap ? pooled : alignedSize;
+}
+
 ResultOrError<Ref<BufferBase>> DynamicUploader::AcquireStaging(uint64_t size) {
     auto idle = mIdleStaging.find(size);
     if (idle != mIdleStaging.end() && !idle->second.empty()) {
@@ -158,7 +162,9 @@ ResultOrError<Ref<BufferBase>> DynamicUploader::AcquireStaging(uint64_t size) {
 
 void DynamicUploader::Recycle(Ref<BufferBase> buffer) {
     const uint64_t size = buffer->GetSize();
-    if (mIdleStagingBytes + size > kIdleStagingCap) {
+    // Without persistently mapped staging, a copy can unmap the buffer, so it is never reused.
+    if (!mDevice->SupportsPersistentlyMappedStagingBuffer() ||
+        mIdleStagingBytes + size > kIdleStagingCap) {
         mStagingBytes -= size;
         return;
     }

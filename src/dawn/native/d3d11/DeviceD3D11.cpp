@@ -30,12 +30,14 @@
 #include <algorithm>
 #include <limits>
 #include <sstream>
+#include <string>
 #include <utility>
 
 #include "dawn/native/D3D11Backend.h"
 #include "dawn/platform/DawnPlatform.h"
 #include "src/dawn/common/GPUInfo.h"
 #include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/CommandValidation.h"
 #include "src/dawn/native/DynamicUploader.h"
 #include "src/dawn/native/Instance.h"
 #include "src/dawn/native/d3d/D3DError.h"
@@ -49,6 +51,7 @@
 #include "src/dawn/native/d3d11/CommandBufferD3D11.h"
 #include "src/dawn/native/d3d11/CommandRecordingContextD3D11.h"
 #include "src/dawn/native/d3d11/ComputePipelineD3D11.h"
+#include "src/dawn/native/d3d11/CreateShaderTaskD3D11.h"
 #include "src/dawn/native/d3d11/PhysicalDeviceD3D11.h"
 #include "src/dawn/native/d3d11/PipelineLayoutD3D11.h"
 #include "src/dawn/native/d3d11/PlatformFunctionsD3D11.h"
@@ -392,6 +395,7 @@ MaybeError Device::CopyFromStagingToBuffer(BufferBase* source,
                                            uint64_t destinationOffset,
                                            uint64_t size) {
     // D3D11 requires that buffers are unmapped before being used in a copy.
+    // TODO(crbug.com/586941722): Make Unmap/UseInternal happen automatically.
     DAWN_TRY(source->Unmap());
 
     auto scopedUseBuffer = source->UseInternal();
@@ -406,7 +410,21 @@ MaybeError Device::CopyFromStagingToTextureImpl(BufferBase* source,
                                                 const TexelCopyBufferLayout& src,
                                                 const TextureCopy& dst,
                                                 const Extent3D& copySizePixels) {
-    return DAWN_UNIMPLEMENTED_ERROR("CopyFromStagingToTextureImpl");
+    // D3D11 requires that buffers are unmapped before being used in a copy.
+    // TODO(crbug.com/586941722): Make Unmap/UseInternal happen automatically.
+    DAWN_TRY(source->Unmap());
+    auto scopedUseBuffer = source->UseInternal();
+
+    const TypedTexelBlockInfo& blockInfo = GetBlockInfo(dst);
+    BufferCopy bufferCopy;
+    bufferCopy.buffer = source;
+    bufferCopy.offset = src.offset;
+    bufferCopy.blocksPerRow = blockInfo.BytesToBlocks(src.bytesPerRow);
+    bufferCopy.rowsPerImage = BlockCount{src.rowsPerImage};
+
+    auto commandContext =
+        ToBackend(GetQueue())->GetScopedPendingCommandContext(QueueBase::SubmitMode::Normal);
+    return Texture::CopyFromBuffer(&commandContext, bufferCopy, dst, copySizePixels);
 }
 
 const DeviceInfo& Device::GetDeviceInfo() const {
@@ -522,7 +540,7 @@ void Device::UnmapDestroyedBuffers() {
     });
 }
 
-bool Device::ReduceMemoryUsageImpl() {
+ResultOrError<bool> Device::ReduceMemoryUsageImpl() {
     mVertexShaderCache.Clear();
     mPixelShaderCache.Clear();
     mComputeShaderCache.Clear();
@@ -704,43 +722,55 @@ void Device::ReturnStagingBuffer(Ref<BufferBase>&& buffer) {
     }
 }
 
-ResultOrError<ComPtr<ID3D11VertexShader>> Device::GetOrCreateVertexShader(
-    const d3d::CompiledShader& args) {
-    return mVertexShaderCache.GetOrCreate(
-        args.sha3, [&](const Sha3_256::Output&) -> ResultOrError<ComPtr<ID3D11VertexShader>> {
-            ComPtr<ID3D11VertexShader> vs;
-            DAWN_TRY(
-                CheckHRESULT(mD3d11Device->CreateVertexShader(args.shaderBlob.DataPtr(),
-                                                              args.shaderBlob.Size(), nullptr, &vs),
-                             "D3D11 create vertex shader"));
-            return vs;
+template <SingleShaderStage kShaderStage>
+auto Device::GetOrCreateShader(d3d::CompiledShader args, const std::string& label) {
+    using ShaderComType = typename detail::CreateShaderTaskTraits<kShaderStage>::ComType;
+
+    ShaderObjectCache<ShaderComType>* cache = nullptr;
+    if constexpr (kShaderStage == SingleShaderStage::Vertex) {
+        cache = &mVertexShaderCache;
+    } else if constexpr (kShaderStage == SingleShaderStage::Fragment) {
+        cache = &mPixelShaderCache;
+    } else if constexpr (kShaderStage == SingleShaderStage::Compute) {
+        cache = &mComputeShaderCache;
+    } else {
+        DAWN_UNREACHABLE();
+    }
+
+    auto result = cache->GetOrCreate(
+        args.sha3, [&](const Sha3_256::Output&) -> ResultOrError<Ref<FutureComPtr<ShaderComType>>> {
+            Ref<FutureComPtr<ShaderComType>> future = AcquireRef(new FutureComPtr<ShaderComType>());
+
+            auto task = CreateShaderTask<kShaderStage>(mD3d11Device, GetPlatform(), std::move(args),
+                                                       future, label);
+
+            if (!IsToggleEnabled(Toggle::BackendPipelineDeferredCreation)) {
+                task();
+            } else {
+                GetAsyncTaskManager()->PostTask<AsyncTask>(std::move(task));
+            }
+
+            return future;
         });
+
+    // It is not expected for the FutureComPtr creation to fail.
+    DAWN_ASSERT(result.IsSuccess());
+    return result.AcquireSuccess();
 }
 
-ResultOrError<ComPtr<ID3D11PixelShader>> Device::GetOrCreatePixelShader(
-    const d3d::CompiledShader& args) {
-    return mPixelShaderCache.GetOrCreate(
-        args.sha3, [&](const Sha3_256::Output&) -> ResultOrError<ComPtr<ID3D11PixelShader>> {
-            ComPtr<ID3D11PixelShader> ps;
-            DAWN_TRY(
-                CheckHRESULT(mD3d11Device->CreatePixelShader(args.shaderBlob.DataPtr(),
-                                                             args.shaderBlob.Size(), nullptr, &ps),
-                             "D3D11 create pixel shader"));
-            return ps;
-        });
+Ref<FutureComPtr<ID3D11VertexShader>> Device::GetOrCreateVertexShader(d3d::CompiledShader args,
+                                                                      const std::string& label) {
+    return GetOrCreateShader<SingleShaderStage::Vertex>(std::move(args), label);
 }
 
-ResultOrError<ComPtr<ID3D11ComputeShader>> Device::GetOrCreateComputeShader(
-    const d3d::CompiledShader& args) {
-    return mComputeShaderCache.GetOrCreate(
-        args.sha3, [&](const Sha3_256::Output&) -> ResultOrError<ComPtr<ID3D11ComputeShader>> {
-            ComPtr<ID3D11ComputeShader> cs;
-            DAWN_TRY(
-                CheckHRESULT(mD3d11Device->CreateComputeShader(
-                                 args.shaderBlob.DataPtr(), args.shaderBlob.Size(), nullptr, &cs),
-                             "D3D11 create compute shader"));
-            return cs;
-        });
+Ref<FutureComPtr<ID3D11PixelShader>> Device::GetOrCreatePixelShader(d3d::CompiledShader args,
+                                                                    const std::string& label) {
+    return GetOrCreateShader<SingleShaderStage::Fragment>(std::move(args), label);
+}
+
+Ref<FutureComPtr<ID3D11ComputeShader>> Device::GetOrCreateComputeShader(d3d::CompiledShader args,
+                                                                        const std::string& label) {
+    return GetOrCreateShader<SingleShaderStage::Compute>(std::move(args), label);
 }
 
 }  // namespace dawn::native::d3d11

@@ -27,6 +27,7 @@
 
 import("//build/config/clang/clang.gni")
 import("//build/config/coverage/coverage.gni")
+import("//build/config/sanitizers/sanitizers.gni")
 import("../../scripts/dawn_overrides_with_defaults.gni")
 import("mesa_overrides_with_defaults.gni")
 import("mesa_sources.gni")
@@ -320,8 +321,6 @@ _mesa_action("mesa_vk_dispatch_table") {
     rebase_path(outputs[0], root_build_dir),
     "--out-h",
     rebase_path(outputs[1], root_build_dir),
-    "--beta",
-    "false",
   ]
 }
 
@@ -342,8 +341,6 @@ _mesa_action("mesa_vk_enum_to_str") {
     rebase_path(outputs[1], root_build_dir),
     "--out-d",
     rebase_path(outputs[2], root_build_dir),
-    "--beta",
-    "false",
   ]
 }
 
@@ -356,8 +353,6 @@ _mesa_action("mesa_vk_struct_type_cast") {
     rebase_path(_vk_xml, root_build_dir),
     "--out",
     rebase_path(outputs[0], root_build_dir),
-    "--beta",
-    "false",
   ]
 }
 
@@ -396,8 +391,6 @@ _mesa_action("mesa_vk_common_entrypoints") {
     rebase_path(outputs[1], root_build_dir),
     "--prefix",
     "vk_common",
-    "--beta",
-    "false",
   ]
 }
 
@@ -415,8 +408,6 @@ _mesa_action("mesa_vk_cmd_queue") {
     rebase_path(outputs[0], root_build_dir),
     "--out-h",
     rebase_path(outputs[1], root_build_dir),
-    "--beta",
-    "false",
   ]
 }
 
@@ -440,8 +431,6 @@ _mesa_action("mesa_vk_cmd_enqueue_entrypoints") {
     "vk_cmd_enqueue",
     "--prefix",
     "vk_cmd_enqueue_unless_primary",
-    "--beta",
-    "false",
   ]
 }
 
@@ -459,8 +448,6 @@ _mesa_action("mesa_vk_dispatch_trampolines") {
     rebase_path(outputs[0], root_build_dir),
     "--out-h",
     rebase_path(outputs[1], root_build_dir),
-    "--beta",
-    "false",
   ]
 }
 
@@ -478,8 +465,6 @@ _mesa_action("mesa_vk_physical_device_features") {
     rebase_path(outputs[0], root_build_dir),
     "--out-h",
     rebase_path(outputs[1], root_build_dir),
-    "--beta",
-    "false",
   ]
 }
 
@@ -497,8 +482,6 @@ _mesa_action("mesa_vk_physical_device_properties") {
     rebase_path(outputs[0], root_build_dir),
     "--out-h",
     rebase_path(outputs[1], root_build_dir),
-    "--beta",
-    "false",
   ]
 }
 
@@ -513,8 +496,6 @@ _mesa_action("mesa_vk_physical_device_spirv_caps") {
     rebase_path(_vk_xml, root_build_dir),
     "--out-c",
     rebase_path(outputs[0], root_build_dir),
-    "--beta",
-    "false",
   ]
 }
 
@@ -528,8 +509,6 @@ _mesa_action("mesa_vk_synchronization_helpers") {
     rebase_path(_vk_xml, root_build_dir),
     "--out-c",
     rebase_path(outputs[0], root_build_dir),
-    "--beta",
-    "false",
   ]
 }
 
@@ -705,8 +684,6 @@ _mesa_action("mesa_wsi_entrypoints") {
     rebase_path(outputs[1], root_build_dir),
     "--prefix",
     "wsi",
-    "--beta",
-    "false",
   ]
 }
 
@@ -835,8 +812,6 @@ _mesa_action("mesa_lvp_entrypoints") {
     rebase_path(outputs[1], root_build_dir),
     "--prefix",
     "lvp",
-    "--beta",
-    "false",
   ]
 }
 
@@ -923,6 +898,11 @@ config("mesa_common_config") {
   cflags = mesa_common_cflags +
            [ "-isystem" +
              rebase_path("${mesa_llvm_dev_dir}/include", root_build_dir) ]
+  if (is_ubsan) {
+    cflags += [ "-fsanitize-ignorelist=" +
+                rebase_path("ubsan_ignorelist.txt", root_build_dir) ]
+    inputs = [ "ubsan_ignorelist.txt" ]
+  }
   cflags_c = mesa_common_cflags_c
   cflags_cc = mesa_common_cflags_cc
 
@@ -987,11 +967,21 @@ template("_mesa_source_set") {
       "//build/config/clang:unsafe_buffers",
       "//build/config/compiler:chromium_code",
       "//build/config/compiler:runtime_library",
+
+      # Bypass default_sanitizer_flags because it enables ubsan_vptr_flags
+      # (incompatible with -fno-rtti and prebuilt libstdc++ libLLVM*.a) as
+      # well as unsupported sanitizers; re-enable only the supported ASan,
+      # non-vptr UBSan, and coverage configs below.
       "//build/config/sanitizers:default_sanitizer_flags",
     ]
     configs += [
       "//build/config/compiler:no_chromium_code",
       "//build/config/posix:runtime_library",
+      "//build/config/sanitizers:common_sanitizer_flags",
+      "//build/config/sanitizers:coverage_flags",
+      "//build/config/sanitizers:asan_flags",
+      "//build/config/sanitizers:ubsan_flags",
+      "//build/config/sanitizers:ubsan_no_recover",
       ":mesa_common_config",
     ]
 
@@ -1197,6 +1187,25 @@ shared_library("vulkan_lvp") {
     "-Wl,--exclude-libs,ALL",
     "-Wl,-rpath,\$ORIGIN",
   ]
+
+  # asan_flags, ubsan_flags, and coverage_flags used above only
+  # populate cflags and are normally used in conjunction with
+  # default_sanitizer_ldflags to set the correct ldflags, but since
+  # that pulls in flags that are not supported by the Mesa target need
+  # to manually specify the missing ldflags.
+  if (is_asan) {
+    ldflags += [ "-fsanitize=address" ]
+  }
+  if (is_ubsan) {
+    ldflags += [ "-fsanitize=undefined" ]
+  }
+  if (use_sanitizer_coverage) {
+    if (use_libfuzzer) {
+      ldflags += [ "-fsanitize=fuzzer-no-link" ]
+    } else {
+      ldflags += [ "-fsanitize-coverage=$sanitizer_coverage_flags" ]
+    }
+  }
   if (use_clang_coverage) {
     ldflags += [
       "-fprofile-instr-generate",

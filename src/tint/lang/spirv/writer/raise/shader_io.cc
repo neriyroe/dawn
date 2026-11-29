@@ -80,6 +80,9 @@ struct StateImpl : core::ir::transform::ShaderIOBackendState {
     // IO index for sample_index
     std::optional<uint32_t> sample_index_idx = std::nullopt;
 
+    // True if this entry point should be wrapped in a sample_index guard.
+    bool guard_sample_rate_shader = false;
+
     std::optional<uint32_t> global_invocation_index_index;
     std::optional<uint32_t> global_invocation_id_index;
     std::optional<uint32_t> workgroup_index_index;
@@ -251,7 +254,17 @@ struct StateImpl : core::ir::transform::ShaderIOBackendState {
 
     /// @copydoc ShaderIO::BackendState::FinalizeInputs
     Result<Vector<core::ir::FunctionParam*, 4>> FinalizeInputs() override {
-        if (config.multisampled_framebuffer_fetch) {
+        const bool uses_sample_rate_shading =
+            func->IsFragment() &&
+            (config.multisampled_framebuffer_fetch ||
+             HasBuiltinInput(core::BuiltinValue::kSampleIndex) || inputs.Any([](const auto& io) {
+                 return io.attributes.interpolation && io.attributes.interpolation->sampling ==
+                                                           core::InterpolationSampling::kSample;
+             }));
+        guard_sample_rate_shader =
+            config.guard_sample_rate_fragment_shaders && uses_sample_rate_shading;
+
+        if (config.multisampled_framebuffer_fetch || guard_sample_rate_shader) {
             sample_index_idx =
                 RequireBuiltinInput(core::BuiltinValue::kSampleIndex, ty.u32(), "sample_idx");
         }
@@ -406,6 +419,24 @@ struct StateImpl : core::ir::transform::ShaderIOBackendState {
         auto* ptr = ty.ptr(core::AddressSpace::kOut, output.type, core::Access::kWrite);
         core::ir::Value* to = output_vars[idx]->Result();
 
+        // Work around a shader linking bug in Qualcomm's proprietary Adreno 7xx driver, which
+        // rejects whole-array stores to the ClipDistance output. See crbug.com/584989425.
+        if (config.scalarize_clip_distances &&
+            output.attributes.builtin == core::BuiltinValue::kClipDistances) {
+            auto* array = output.type->As<core::type::Array>();
+            TINT_IR_ASSERT(ir, array && array->ConstantCount().has_value());
+            auto* element_type = array->ElemType();
+            auto* element_ptr =
+                ty.ptr(core::AddressSpace::kOut, element_type, core::Access::kWrite);
+            for (uint32_t i = 0; i < array->ConstantCount().value(); ++i) {
+                auto* index = builder.Constant(u32(i));
+                auto* element = builder.Access(element_type, value, index);
+                auto* destination = builder.Access(element_ptr, to, index);
+                builder.Store(destination, element);
+            }
+            return;
+        }
+
         // SampleMask becomes an array for SPIR-V, so store to the first element.
         if (output.attributes.builtin == core::BuiltinValue::kSampleMask) {
             to = builder.Access(ptr, to, 0_u);
@@ -472,6 +503,30 @@ struct StateImpl : core::ir::transform::ShaderIOBackendState {
         auto* max =
             config.immediate_data_layout.GetValue(builder, core::InternalImmediate::kFragDepthMax);
         return builder.Clamp(frag_depth, min, max);
+    }
+
+    /// @copydoc ShaderIO::BackendState::FinalizeWrapper
+    void FinalizeWrapper(core::ir::Function* wrapper_ep) override {
+        if (!guard_sample_rate_shader) {
+            return;
+        }
+
+        TINT_IR_ASSERT(ir, sample_index_idx);
+        auto* sample_index_var = input_vars[input_indices[sample_index_idx.value()]];
+
+        auto* old_body = wrapper_ep->Block();
+        auto* new_body = b.Block();
+        wrapper_ep->SetBlock(new_body);
+
+        // Wrap the body of the wrapper function in an `if (sample_index != 0xF0F0F0F0u)` guard.
+        // At runtime this condition is always true.
+        // See crbug.com/589728740.
+        b.Append(new_body, [&] {
+            auto* cond = b.NotEqual(b.Load(sample_index_var), 0xF0F0F0F0_u);
+            auto* ifelse = b.If(cond);
+            ifelse->SetTrue(old_body);
+            b.Return(wrapper_ep);
+        });
     }
 
     /// @copydoc ShaderIO::BackendState::NeedsVertexPointSize

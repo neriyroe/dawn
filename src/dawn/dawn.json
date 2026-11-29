@@ -975,6 +975,15 @@
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
+            },
+            {
+                "name": "set resource usage",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "table", "type": "resource table"},
+                    {"name": "resource", "type": "usage binding resource", "annotation": "const*"},
+                    {"name": "usage", "type": "resource table usage"}
+                ]
             }
         ]
     },
@@ -1150,6 +1159,15 @@
                 "tags": ["dawn"],
                 "args": [
                     {"name": "table", "type": "resource table", "optional": true}
+                ]
+            },
+            {
+                "name": "set resource usage",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "table", "type": "resource table"},
+                    {"name": "resource", "type": "usage binding resource", "annotation": "const*"},
+                    {"name": "usage", "type": "resource table usage"}
                 ]
             }
         ]
@@ -2581,6 +2599,7 @@
             {"value": 64, "name": "dawn allow undefined load store op", "tags": ["dawn", "native"]},
             {"value": 65, "name": "buffer map write extended usages", "tags": ["dawn"]},
             {"value": 66, "name": "shared buffer memory host pointer", "tags": ["dawn", "native"]},
+            {"value": 67, "name": "shared texture memory DXGI Y410", "tags": ["dawn", "native"]},
             {"value": 68, "name": "dawn mesh shader", "tags": ["dawn"]}
         ]
     },
@@ -3852,6 +3871,14 @@
                 "args": [
                     {"name": "slot", "type": "uint32_t"}
                 ]
+            },
+            {
+                "name": "set resource usage",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "resource", "type": "usage binding resource", "annotation": "const*"},
+                    {"name": "usage", "type": "resource table usage"}
+                ]
             }
         ]
     },
@@ -3865,6 +3892,23 @@
             {"name": "size", "type": "uint64_t", "default": "whole size"},
             {"name": "sampler", "type": "sampler", "optional": true},
             {"name": "texture view", "type": "texture view", "optional": true}
+        ]
+    },
+    "usage binding resource": {
+        "category": "structure",
+        "extensible": "in",
+        "tags": ["dawn"],
+        "members": [
+            {"name": "buffer", "type": "buffer", "optional": true},
+            {"name": "texture", "type": "texture", "optional": true}
+        ]
+    },
+    "resource table usage": {
+        "category": "enum",
+        "tags": ["dawn"],
+        "values": [
+            {"value": 1, "name": "none"},
+            {"value": 2, "name": "read only"}
         ]
     },
     "sampler": {
@@ -4760,7 +4804,8 @@
             {"value": 5, "name": "sized binding array", "jsrepr": "'sized_binding_array'", "tags": ["dawn"]},
             {"value": 6, "name": "texel buffers", "jsrepr": "'texel_buffers'", "tags": ["dawn"]},
             {"value": 7, "name": "chromium print", "jsrepr": "'chromium_print'", "tags": ["dawn"]},
-            {"value": 8, "name": "multisampled array textures", "jsrepr": "'multisampled_array_textures'", "tags": ["dawn"]}
+            {"value": 8, "name": "multisampled array textures", "jsrepr": "'multisampled_array_textures'", "tags": ["dawn"]},
+            {"value": 9, "name": "unrestricted aliasing", "jsrepr": "'unrestricted_aliasing'", "tags": ["dawn"]}
         ]
     },
     "whole size" : {
@@ -4998,7 +5043,10 @@
             {"value": 3, "name": "u32", "jsrepr": "'u32'"},
             {"value": 4, "name": "i32", "jsrepr": "'i32'"},
             {"value": 5, "name": "u8", "jsrepr": "'u8'"},
-            {"value": 6, "name": "i8", "jsrepr": "'i8'"}
+            {"value": 6, "name": "i8", "jsrepr": "'i8'"},
+            {"value": 7, "name": "bf16", "jsrepr": "'bf16'"},
+            {"value": 8, "name": "f8_e4m3", "jsrepr": "'f8_e4m3'"},
+            {"value": 9, "name": "f8_e5m2", "jsrepr": "'f8_e5m2'"}
         ]
     },
     "subgroup matrix config": {

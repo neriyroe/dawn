@@ -87,7 +87,10 @@ struct VulkanDeviceKnobs {
         shaderSubgroupUniformControlFlowFeatures;
     VkPhysicalDeviceMeshShaderFeaturesEXT meshShaderFeatures;
     VkPhysicalDeviceMaintenance9FeaturesKHR maintenance9Features;
-    // Never gathered, only ever set: Dawn wants nothing of these, and an embedder that does asks for them.
+    VkPhysicalDeviceShaderBfloat16FeaturesKHR bfloat16Features;
+    VkPhysicalDeviceShaderFloatControls2Features floatControls2Features;
+    // Never gathered, only ever set: Dawn wants nothing of these, and an embedder that does asks
+    // for them.
     VkPhysicalDeviceTimelineSemaphoreFeaturesKHR timelineSemaphoreFeatures;
     VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructureFeatures;
     VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures;
@@ -114,6 +117,7 @@ struct VulkanDeviceInfo : VulkanDeviceKnobs {
     VkPhysicalDeviceDrmPropertiesEXT drmProperties;
     VkPhysicalDeviceMeshShaderPropertiesEXT meshShaderProperties;
     VkPhysicalDeviceRobustness2PropertiesEXT robustness2Properties;
+    VkPhysicalDeviceFloatControlsProperties floatControlsProperties;
 
     std::vector<VkQueueFamilyProperties> queueFamilies;
     std::vector<VkCooperativeMatrixPropertiesKHR> cooperativeMatrixConfigs;

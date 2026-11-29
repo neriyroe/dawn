@@ -172,13 +172,13 @@ std::unordered_map<uint32_t, tint::msl::writer::ArgumentBufferInfo> GenerateArgu
     for (BindGroupIndex group : layout->GetBindGroupLayoutsMask()) {
         const BindGroupLayout* bgl = ToBackend(layout->GetBindGroupLayout(group));
 
-        uint32_t argumentBufferIdx, dynamicOffsetsBufferIdx;
+        MetalBufferIndex argumentBufferIdx, dynamicOffsetsBufferIdx;
         std::tie(argumentBufferIdx, dynamicOffsetsBufferIdx) =
-            BindGroupSlotToArgumentBufferID(group);
+            BindGroupIndexToArgumentBufferIndex(group);
 
         tint::msl::writer::ArgumentBufferInfo argumentBufferInfo{
-            .id = argumentBufferIdx,
-            .dynamic_buffer_id = dynamicOffsetsBufferIdx,
+            .id = uint32_t{argumentBufferIdx},
+            .dynamic_buffer_id = uint32_t{dynamicOffsetsBufferIdx},
         };
         bgl->FillTintArgumentBufferInfo(argumentBufferInfo);
 
@@ -209,7 +209,7 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
         }
         return tint::BindingPoint{
             .group = 0,
-            .binding = layout->GetBindingIndexInfo(stage)[group][index],
+            .binding = uint32_t{layout->GetBindingIndexInfo(stage)[group][index]},
         };
     };
 
@@ -224,27 +224,13 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
     if (stage == SingleShaderStage::Vertex &&
         device->IsToggleEnabled(Toggle::MetalEnableVertexPulling)) {
         vertexPullingTransformConfig =
-            BuildVertexPullingTransformConfig(*renderPipeline, kPullingBufferBindingSet);
+            BuildVertexPullingTransformConfig(*renderPipeline, kPullingBufferBindGroupID);
 
         for (VertexBufferSlot slot : renderPipeline->GetVertexBuffersUsed()) {
-            uint32_t metalIndex = renderPipeline->GetMtlVertexBufferIndex(slot);
-
-            // Tell Tint to map (kPullingBufferBindingSet, slot) to this MSL buffer index.
-            tint::BindingPoint srcBindingPoint{
-                .group = uint32_t{kPullingBufferBindingSet},
-                .binding = uint8_t{slot},
-            };
-            tint::BindingPoint dstBindingPoint{
-                .group = 0,
-                .binding = metalIndex,
-            };
-            if (srcBindingPoint != dstBindingPoint) {
-                bindings.storage.emplace(srcBindingPoint, dstBindingPoint);
-            }
-
-            // Use the ShaderIndex as the indices for buffer size lookups in immediate data.
-            arrayLengthFromConstants.bindpoint_to_size_index.emplace(srcBindingPoint,
-                                                                     dstBindingPoint.binding);
+            arrayLengthFromConstants.bindpoint_to_size_index.emplace(
+                tint::BindingPoint{kPullingBufferBindGroupID,
+                                   uint32_t{VertexBufferSlotToMetalBufferIndex(slot)}},
+                uint32_t{VertexBufferSlotToLengthArrayIndex(slot)});
         }
     }
 
@@ -271,8 +257,8 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
     if (layout->UsesResourceTable()) {
         auto bindingTypeOrder = ResourceTableDefaultResources::GetOrder();
         resourceTableConfig = tint::ResourceTableConfig{
-            .resource_table_binding = tint::BindingPoint(0, kResourceTableBindingSlot),
-            .storage_buffer_binding = tint::BindingPoint(0, kResourceTableStorageSlot),
+            .resource_table_binding{kPlaceholderBindGroupID, uint32_t{kResourceTableBindingSlot}},
+            .storage_buffer_binding{kPlaceholderBindGroupID, uint32_t{kResourceTableStorageSlot}},
             .default_binding_type_order = {bindingTypeOrder.begin(), bindingTypeOrder.end()},
             .binding_to_resource_type = GenerateBindingToResourceType(layout, ToMSLBindPoint),
         };
@@ -304,7 +290,7 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
     req.tintOptions.emit_vertex_point_size =
         stage == SingleShaderStage::Vertex &&
         renderPipeline->GetPrimitiveTopology() == wgpu::PrimitiveTopology::PointList;
-    req.tintOptions.immediate_binding_point = kImmediateBlockBufferSlot;
+    req.tintOptions.immediate_binding_point = uint32_t{kImmediateBlockBufferSlot};
     req.tintOptions.array_length_from_constants = std::move(arrayLengthFromConstants);
     req.tintOptions.pixel_local_attachments = std::move(pixelLocalAttachments);
     req.tintOptions.bindings = std::move(bindings);
@@ -352,6 +338,8 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
         device->IsToggleEnabled(Toggle::MetalFixU32DivMod);
     req.tintOptions.workarounds.polyfill_bool_vec_dynamic_store =
         device->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicStore);
+    req.tintOptions.workarounds.polyfill_extract_bits =
+        device->IsToggleEnabled(Toggle::MetalPolyfillExtractBits);
 
     req.tintOptions.extensions.disable_demote_to_helper =
         device->IsToggleEnabled(Toggle::DisableDemoteToHelper);
@@ -440,17 +428,6 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
             }
 
             auto msl = std::move(result->msl);
-            // Metal supports math_mode as both compiler option and as a pragma. We add the
-            // math_mode here as a string conditional on OSx version as the compiler option only
-            // exists for MacOS after 15. See the Metal 4 spec for more information.
-            // Note: this math_mode takes precedence over global flags provide to the compiler
-            // (including the deprecated fastMathEnabled compiler option).
-            std::string math_mode_heading;
-            if (@available(macOS 15.0, iOS 18.0, *)) {
-                math_mode_heading = "\n#pragma METAL fp math_mode(";
-                math_mode_heading += r.useStrictMath ? "safe" : "relaxed";
-                math_mode_heading += +")\n";
-            }
             // Metal uses Clang to compile the shader as C++14. Disable everything in the -Wall
             // category. -Wunused-variable in particular comes up a lot in generated code, and
             // some (old?) Metal drivers accidentally treat it as a MTLLibraryErrorCompileError
@@ -458,8 +435,7 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
             msl = R"(#ifdef __clang__
 #pragma clang diagnostic ignored "-Wall"
 #endif
-)" + math_mode_heading +
-                  msl;
+)" + msl;
 
             return MslCompilation{{
                 std::move(msl),
@@ -548,18 +524,21 @@ MaybeUnknownError ShaderModule::CreateFunction(SingleShaderStage stage,
     }
 #endif
 
-    // If possible we will use relaxed math as a pragma in the source rather than this fast math
-    // global compiler option. See crbug.com/425650181
     if (@available(macOS 15.0, iOS 18.0, *)) {
-        // This empty bock is intentional due to the mechanism to support @available.
-        // (the @available must be in a plain 'if' statement)
-        // Without this empty block one would get '-Wunsupported-availability-guard'
+        // Default to relaxed math unless strict math is requested.
+        // Using fast math can cause security issues due to assumptions about Inf/NaN.
+        if (GetStrictMath().value_or(false)) {
+            (*compileOptions).mathMode = MTLMathModeSafe;
+        } else {
+            (*compileOptions).mathMode = MTLMathModeRelaxed;
+        }
     } else {
+// Always disable fast math on older OS versions since there is no way to enable relaxed math.
 // Silence the warning that fastMathEnabled is deprecated since we cannot remove it until the
 // minimum support macOS version is macOS 15.0.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        (*compileOptions).fastMathEnabled = !GetStrictMath().value_or(false);
+        (*compileOptions).fastMathEnabled = false;
 #pragma clang diagnostic pop
     }
 

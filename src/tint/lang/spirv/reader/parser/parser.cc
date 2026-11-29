@@ -51,7 +51,6 @@ TINT_BEGIN_DISABLE_WARNING(SIGN_CONVERSION);
 TINT_BEGIN_DISABLE_WARNING(WEAK_VTABLES);
 TINT_BEGIN_DISABLE_WARNING(UNSAFE_BUFFER_USAGE);
 TINT_BEGIN_DISABLE_WARNING(LIFETIME_SAFETY_INVALIDATION);
-#include "source/opcode.h"
 #include "source/opt/build_module.h"
 #include "source/opt/resolve_binding_conflicts_pass.h"
 #include "source/opt/split_combined_image_sampler_pass.h"
@@ -65,6 +64,7 @@ TINT_END_DISABLE_WARNING(NEWLINE_EOF);
 #include "src/tint/lang/core/ir/builder.h"
 #include "src/tint/lang/core/ir/module.h"
 #include "src/tint/lang/core/ir/referenced_module_vars.h"
+#include "src/tint/lang/core/ir/validator/validate.h"
 #include "src/tint/lang/core/type/builtin_structs.h"
 #include "src/tint/lang/spirv/builtin_fn.h"
 #include "src/tint/lang/spirv/ir/builtin_call.h"
@@ -231,6 +231,7 @@ class Parser {
 
         // Set properties that are supported by the SPIR-V parser.
         ir_.properties.Add(core::ir::Property::kAllowLocationForNumericComposites);
+        ir_.properties.Add(core::ir::Property::kAllowMissingVertexPosition);
         ir_.properties.Add(core::ir::Property::kAllowMultipleEntryPoints);
         ir_.properties.Add(core::ir::Property::kAllowNonCoreTypes);
         ir_.properties.Add(core::ir::Property::kAllowOverrides);
@@ -258,6 +259,10 @@ class Parser {
         RemapSamplers();
         RemapBufferBlockAddressSpace();
         AddRefToOutputsIfNeeded();
+
+        ir_.dump_ir_when_validating = options_.dump_ir_when_validating;
+        ir_.enable_validation_asserts = options_.enable_validation_asserts;
+        TINT_CHECK_RESULT(core::ir::Validate(ir_, "after spirv::Parse"));
 
         return std::move(ir_);
     }
@@ -3523,11 +3528,12 @@ class Parser {
 
     void EmitImage(const spvtools::opt::Instruction& inst) {
         auto* si = Value(inst.GetSingleWordInOperand(0));
+        auto* img_type = si->Type()->As<spirv::type::SampledImage>()->Image();
+        // Use `si`'s image type instead of `inst.type_id()`, whose Depth may differ after
+        // `EmitSampledImage` normalizes it to the input image's type.
         Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(
-                 Type(inst.type_id()), spirv::BuiltinFn::kOpImage,
-                 Vector<core::ir::TemplateParameter, 1>{
-                     si->Type()->As<spirv::type::SampledImage>()->Image()},
-                 Args(inst, 2)),
+                 img_type, spirv::BuiltinFn::kOpImage,
+                 Vector<core::ir::TemplateParameter, 1>{img_type}, Args(inst, 2)),
              inst.result_id());
     }
 
@@ -3537,9 +3543,11 @@ class Parser {
         TINT_ASSERT(img_type);
         TINT_ASSERT(img_type->GetMultisampled() != type::Multisampled::kMultisampled)
             << "Creating an OpTypeSampledImage from a multisampled image is not supported";
+        // OpSampledImage allows the result's image type to have a different Depth than `img_type`:
+        // https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html#OpSampledImage
         Emit(b_.CallExplicit<spirv::ir::BuiltinCall>(
-                 Type(inst.type_id()), spirv::BuiltinFn::kOpSampledImage,
-                 Vector<core::ir::TemplateParameter, 1>{tex->Type()}, Args(inst, 2)),
+                 ty_.Get<type::SampledImage>(img_type), spirv::BuiltinFn::kOpSampledImage,
+                 Vector<core::ir::TemplateParameter, 1>{img_type}, Args(inst, 2)),
              inst.result_id());
     }
 
@@ -3566,11 +3574,8 @@ class Parser {
 
         uint32_t literal_mask = inst.NumInOperands() > 3 ? inst.GetSingleWordInOperand(3) : 0u;
         args.Push(Literal(literal_mask));
-        if (literal_mask != 0) {
-            TINT_ASSERT(static_cast<spv::ImageOperandsMask>(literal_mask) ==
-                        spv::ImageOperandsMask::ConstOffset);
-            TINT_ASSERT(inst.NumInOperands() > 4);
-            args.Push(Value(inst.GetSingleWordInOperand(4)));
+        for (uint32_t i = 4; i < inst.NumInOperands(); ++i) {
+            args.Push(Value(inst.GetSingleWordInOperand(i)));
         }
 
         Emit(b_.Call<spirv::ir::BuiltinCall>(Type(inst.type_id()),
@@ -3587,11 +3592,8 @@ class Parser {
 
         uint32_t literal_mask = inst.NumInOperands() > 3 ? inst.GetSingleWordInOperand(3) : 0u;
         args.Push(Literal(literal_mask));
-        if (literal_mask != 0) {
-            TINT_ASSERT(static_cast<spv::ImageOperandsMask>(literal_mask) ==
-                        spv::ImageOperandsMask::ConstOffset);
-            TINT_ASSERT(inst.NumInOperands() > 4);
-            args.Push(Value(inst.GetSingleWordInOperand(4)));
+        for (uint32_t i = 4; i < inst.NumInOperands(); ++i) {
+            args.Push(Value(inst.GetSingleWordInOperand(i)));
         }
 
         Emit(b_.Call<spirv::ir::BuiltinCall>(Type(inst.type_id()), spirv::BuiltinFn::kImageGather,
@@ -3605,7 +3607,7 @@ class Parser {
         // textures can only be read with textureLoad or textureGather.
         const core::type::Type* elem = Type(inst.type_id())->DeepestElement();
         if (!elem->Is<core::type::F32>()) {
-            return Failure("Op" + std::string(spvOpcodeString(inst.opcode())) +
+            return Failure(std::string(spv::OpToString(inst.opcode())) +
                            " on a texture with sampled type " + elem->FriendlyName() +
                            " is not supported");
         }
@@ -3617,7 +3619,6 @@ class Parser {
 
         uint32_t literal_mask = inst.NumInOperands() > 2 ? inst.GetSingleWordInOperand(2) : 0u;
         args.Push(Literal(literal_mask));
-        TINT_ASSERT(literal_mask == 0 || inst.NumInOperands() > 3);
         for (uint32_t i = 3; i < inst.NumInOperands(); ++i) {
             args.Push(Value(inst.GetSingleWordInOperand(i)));
         }
@@ -3639,7 +3640,6 @@ class Parser {
 
         uint32_t literal_mask = inst.NumInOperands() > 3 ? inst.GetSingleWordInOperand(3) : 0u;
         args.Push(Literal(literal_mask));
-        TINT_ASSERT(literal_mask == 0 || inst.NumInOperands() > 4);
         for (uint32_t i = 4; i < inst.NumInOperands(); ++i) {
             args.Push(Value(inst.GetSingleWordInOperand(i)));
         }
@@ -3685,8 +3685,10 @@ class Parser {
         }
 
         uint32_t literal_mask = inst.NumInOperands() > 3 ? inst.GetSingleWordInOperand(3) : 0u;
-        TINT_ASSERT(literal_mask == 0);
         Vector<core::ir::Value*, 4> args = {image, coord, texel, Literal(literal_mask)};
+        for (uint32_t i = 4; i < inst.NumInOperands(); ++i) {
+            args.Push(Value(inst.GetSingleWordInOperand(i)));
+        }
         Emit(b_.Call<spirv::ir::BuiltinCall>(ty_.void_(), spirv::BuiltinFn::kImageWrite, args),
              inst.result_id());
     }
@@ -3766,8 +3768,11 @@ class Parser {
             return Failure("control barrier semantics requires acquire and release");
         }
 
-        if (memory != dawn::to_underlying(spv::Scope::Workgroup)) {
-            return Failure("control barrier requires workgroup memory scope");
+        // Subgroup memory scope is narrower than Workgroup and is safely strengthened to Workgroup.
+        if (memory != dawn::to_underlying(spv::Scope::Workgroup) &&
+            memory != dawn::to_underlying(spv::Scope::Subgroup)) {
+            return Failure("unsupported control barrier memory scope: " +
+                           std::string(spv::ScopeToString(spv::Scope(memory))));
         }
 
         if (semantics & dawn::to_underlying(spv::MemorySemanticsMask::WorkgroupMemory)) {

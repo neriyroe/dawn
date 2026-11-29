@@ -27,8 +27,7 @@
 
 #include "src/dawn/native/metal/MeshPipelineMTL.h"
 
-#include <bitset>
-
+#include "src/dawn/common/ityp_bitset.h"
 #include "src/dawn/native/metal/BindGroupMTL.h"
 #include "src/dawn/native/metal/BufferMTL.h"
 #include "src/dawn/native/metal/DeviceMTL.h"
@@ -85,23 +84,23 @@ ResultOrUnknownError<NSPRef<id<MTLRenderPipelineState>>> MeshPipeline::Initializ
                 descriptor.Get().maxTotalThreadsPerMeshThreadgroup = threads;
             }
 
-            std::bitset<kMetalBufferTableSize> occupied;
+            ityp::bitset<MetalBufferIndex, size_t{kMetalBufferTableSize}> occupied;
             for (const auto& binding : module->GetNativeBindings()) {
                 if (binding.metalIndex == WGPU_LIMIT_U32_UNDEFINED) {
                     continue;
                 }
-                DAWN_INVALID_IF(
-                    binding.metalIndex >= kMetalBufferTableSize || occupied[binding.metalIndex],
-                    "Native Metal buffer index (%u) is invalid or duplicated.", binding.metalIndex);
-                occupied.set(binding.metalIndex);
+                const MetalBufferIndex metalIndex{binding.metalIndex};
+                DAWN_INVALID_IF(metalIndex >= kMetalBufferTableSize || occupied[metalIndex],
+                                "Native Metal buffer index (%u) is invalid or duplicated.",
+                                binding.metalIndex);
+                occupied.set(metalIndex);
                 const auto group = BindGroupIndex{binding.group};
                 auto* groupLayout = layout->GetBindGroupLayout(group);
                 auto index = groupLayout->AsBindingIndex(
                     groupLayout->GetAPIBindingIndex(BindingNumber{binding.binding}));
                 const auto& info =
                     std::get<BufferBindingInfo>(groupLayout->GetBindingInfo(index).bindingLayout);
-                mBindings[stage][group].push_back(
-                    {index, binding.metalIndex, info.hasDynamicOffset});
+                mBindings[stage][group].push_back({index, metalIndex, info.hasDynamicOffset});
             }
         }
 
@@ -133,26 +132,30 @@ ResultOrUnknownError<NSPRef<id<MTLRenderPipelineState>>> MeshPipeline::Initializ
     return DAWN_VALIDATION_ERROR("Metal mesh pipelines require Metal 4.");
 }
 
-void MeshPipeline::ApplyBindings(id<MTLRenderCommandEncoder> encoder,
-                                 BindGroupIndex groupIndex,
-                                 BindGroup* group,
-                                 ityp::span<BindingIndex, uint32_t> dynamicOffsets) const {
+void MeshPipeline::ApplyBindings(
+    id<MTLRenderCommandEncoder> encoder,
+    BindGroupIndex groupIndex,
+    BindGroup* group,
+    ityp::span<DynamicOffsetsIndex, const BufferDynamicOffset> dynamicOffsets) const {
     if (@available(macOS 26.0, iOS 26.0, tvOS 26.0, *)) {
         for (auto stage : {SingleShaderStage::Task, SingleShaderStage::Mesh}) {
             for (const auto& slot : mBindings[stage][groupIndex]) {
                 const auto& binding = group->GetBindingAsBufferBinding(slot.binding);
                 auto* buffer = ToBackend(binding.buffer);
                 buffer->TrackUsage();
-                const NSUInteger offset =
-                    binding.offset + (slot.dynamic ? dynamicOffsets[slot.binding] : 0);
+                NSUInteger offset = binding.offset;
+                if (slot.dynamic) {
+                    offset += uint32_t{
+                        dynamicOffsets[BindingIndexToDynamicOffsetsIndex(slot.binding)]};
+                }
                 if (stage == SingleShaderStage::Task) {
                     [encoder setObjectBuffer:buffer->GetMTLBuffer()
                                       offset:offset
-                                     atIndex:slot.metalIndex];
+                                     atIndex:uint32_t{slot.metalIndex}];
                 } else {
                     [encoder setMeshBuffer:buffer->GetMTLBuffer()
                                     offset:offset
-                                   atIndex:slot.metalIndex];
+                                   atIndex:uint32_t{slot.metalIndex}];
                 }
             }
         }

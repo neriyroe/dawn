@@ -178,6 +178,17 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "Suppresses validation errors on API entry points or parameter combinations that aren't "
       "considered secure yet.",
       "http://crbug.com/1138528", ToggleStage::Instance}},
+    {Toggle::AllowExperimentalAPIs,
+     {"allow_experimental_apis",
+      "Allows using experimental APIs (such as features, instance features, and chained structs) "
+      "whose C header definitions and ABI are not stable yet and may change across Dawn versions. "
+      "When disabled, only APIs with a stable C header and ABI are exposed.",
+      "https://crbug.com/577079442", ToggleStage::Instance}},
+    {Toggle::WebViewInstance,
+     {"webview_instance",
+      "Enabled on stable instances for Android WebView. Has no effect by default; used to "
+      "gate short-term workarounds or reverts for application regressions.",
+      "https://crbug.com/578760566", ToggleStage::Instance}},
     {Toggle::FlushBeforeClientWaitSync,
      {"flush_before_client_wait_sync",
       "Call glFlush before glClientWaitSync to work around bugs in the latter",
@@ -359,8 +370,8 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
      {"disable_sub_allocation_for_2d_texture_with_copy_dst_or_render_attachment",
       "Disable resource sub-allocation for the 2D texture with CopyDst or RenderAttachment usage. "
       "Due to driver issues, this toggle is enabled by default on D3D12 backends using Intel "
-      "Gen9.5 or Gen11 GPUs, on Vulkan backends using Intel Gen12 GPUs, and D3D12 backends using "
-      "AMD GPUs.",
+      "Gen9.5 or Gen11 GPUs, on Vulkan backends using Intel Gen9 or Gen12 GPUs, and D3D12 "
+      "backends using AMD GPUs.",
       "https://crbug.com/1237175", ToggleStage::Device}},
     {Toggle::MetalUseCombinedDepthStencilFormatForStencil8,
      {"metal_use_combined_depth_stencil_format_for_stencil8",
@@ -527,13 +538,6 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "attachment's alpha channel unchanged, so the workaround is not observable to the "
       "application. Skipped for non-blendable formats.",
       "https://issues.chromium.org/issues/525294804", ToggleStage::Device}},
-    {Toggle::SplitBufferTextureCopyForOversizedRow,
-     {"split_buffer_texture_copy_for_oversized_row",
-      "Split a buffer-to-texture or texture-to-buffer copy into one copy command per row so its "
-      "row pitch (bytes) and row width (texels) never overflow hardware register fields or driver "
-      "stride calculations. Workaround for Intel, ARM, ImgTec, and Qualcomm GPU hardware/driver "
-      "limitations.",
-      "https://crbug.com/481934465", ToggleStage::Device}},
     {Toggle::GLUseArrayLengthFromImmediate,
      {"gl_use_array_length_from_immediate",
       "Use immediate data to replace arrayLength() function calls of dynamic storage buffers. "
@@ -873,11 +877,6 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
     {Toggle::MetalEnableTensors,
      {"metal_enable_tensors", "Enable the use of Metal 4 Tensor Operations for subgroup matrix.",
       "https://crbug.com/550350271", ToggleStage::Adapter}},
-    {Toggle::AllowAlphaToCoverageNotBlendable,
-     {"allow_alpha_to_coverage_not_blendable",
-      "Killswitch for a fix to the validation where non-blendable formats where allowed for "
-      "alphaToCoverageEnabled",
-      "https://crbug.com/550350271", ToggleStage::Device}},
     {Toggle::GLHoistConstantArrayInitializers,
      {"gl_hoist_constant_array_initializers",
       "Hoist constant array initializers inside structures to work around a driver crash.",
@@ -948,6 +947,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
      {"d3d11_use_discard_view",
       "Use D3D11's DiscardView for discarding render pass' attachments having StoreOp::Discard",
       "https://crbug.com/479416037", ToggleStage::Device}},
+    {Toggle::BackendPipelineDeferredCreation,
+     {"backend_pipeline_deferred_creation",
+      "When this toggle is enabled, backend pipeline objects (such as D3D11 shader objects) can be "
+      "created asynchronously to avoid blocking command encoding. When commands using them are "
+      "submitted, a wait is triggered for the pipelines to finish creation.",
+      "https://crbug.com/439845637", ToggleStage::Device}},
     {Toggle::IgnoreImportedAHardwareBufferVulkanImageSize,
      {"ignore_imported_ahardwarebuffer_vulkan_image_size",
       "Don't validate the required VkImage size against the size of the AHardwareBuffer on import. "
@@ -971,6 +976,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "Backend will automatically map the buffer when it's not in use by GPU, to allow "
       "front-end's MapAsync and Unmap calls to become cheap without acquiring any lock internally.",
       "https://crbug.com/dawn/481158754", ToggleStage::Device}},
+    {Toggle::PolyfillBoolVecDynamicLoad,
+     {"polyfill_bool_vec_dynamic_load",
+      "Work around a driver bug on some Qualcomm GPUs where dynamic component loads on "
+      "boolean vectors fail.",
+      "https://crbug.com/587337006", ToggleStage::Device}},
     {Toggle::PolyfillBoolVecDynamicStore,
      {"polyfill_bool_vec_dynamic_store",
       "Workaround a driver bug on some Intel GPUs where dynamic component stores on "
@@ -1008,6 +1018,58 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "block-compressed textures. Works around a device hang on some Intel GPUs when many "
       "buffer-texture copies of BC textures are recorded with unaligned buffer offsets.",
       "https://crbug.com/581018327", ToggleStage::Device}},
+    {Toggle::GLLimitTextureImageUnitsTo13,
+     {"gl_limit_texture_image_units_to_13",
+      "Limit maxSampledTexturesPerShaderStage and maxSamplersPerShaderStage to 13, and reject "
+      "shaders using more than 13 GL texture image units. Works around a PowerVR driver bug.",
+      "https://crbug.com/580872855", ToggleStage::Adapter}},
+    {Toggle::ClearDepthWithDraw,
+     {"clear_depth_with_draw",
+      "Use Draw instead of backend clear to clear depth attachments. Works around flickering "
+      "bugs on D3D11.",
+      "https://crbug.com/568041933", ToggleStage::Device}},
+    {Toggle::VulkanScalarizeClipDistances,
+     {"vulkan_scalarize_clip_distances",
+      "Store each clip distance output element separately to work around a shader linking bug in "
+      "Qualcomm's proprietary Adreno 7xx Vulkan driver.",
+      "https://crbug.com/584989425", ToggleStage::Device}},
+    {Toggle::MetalPolyfillExtractBits,
+     {"metal_polyfill_extract_bits",
+      "Use the full polyfill for extractBits() instead of clamping to work around an Apple Metal "
+      "compiler bug.",
+      "https://crbug.com/587021111", ToggleStage::Device}},
+    {Toggle::D3D12PersistentlyMapBuffersAndClearBufferBeforeDestroy,
+     {"d3d12_persistently_map_buffers_and_clear_buffer_before_destroy",
+      "Allocate CPU-accessible buffers as committed resources. Once such a buffer is first mapped, "
+      "keep it mapped and resident until it is destroyed: don't unmap it when the Dawn API `Unmap` "
+      "is called on the buffer. "
+      "When such a buffer is destroyed, clear its first 16 bytes before unmapping it, after the "
+      "GPU has finished using it. Enabled by default on all Intel D3D12 drivers as a workaround "
+      "of a driver issue.",
+      "https://crbug.com/583539379", ToggleStage::Device}},
+    {Toggle::VulkanGuardSampleRateFragmentShaders,
+     {"vulkan_guard_sample_rate_fragment_shaders",
+      "Wrap sample-rate fragment shader entry points in a sample_index branch to work around a "
+      "sample-rate splitting bug in Imagination/PowerVR drivers.",
+      "https://crbug.com/589728740", ToggleStage::Device}},
+    {Toggle::SpirvFloatControls2,
+     {"spirv_float_controls2",
+      "Use SPV_KHR_float_controls2 to preserve INF/NAN for floating point.",
+      "https://crbug.com/587219560", ToggleStage::Device}},
+    {Toggle::SpirvFloatControls32bit,
+     {"spirv_float_controls_32bit",
+      "Use SPV_KHR_float_controls to preserve INF/NAN for 32-bit floating point.",
+      "https://crbug.com/587219560", ToggleStage::Device}},
+    {Toggle::SpirvFloatControls16bit,
+     {"spirv_float_controls_16bit",
+      "Use SPV_KHR_float_controls to preserve INF/NAN for 16-bit floating point.",
+      "https://crbug.com/587219560", ToggleStage::Device}},
+    {Toggle::VulkanPolyfillNestedAggregateConstruct,
+     {"vulkan_polyfill_nested_aggregate_construct",
+      "Build nested structs and arrays in a local variable one member at a time instead of "
+      "emitting OpCompositeConstruct. Works around a shader compiler bug in Qualcomm's "
+      "proprietary Adreno Vulkan driver.",
+      "https://crbug.com/590811404", ToggleStage::Device}},
 
     // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
 }};

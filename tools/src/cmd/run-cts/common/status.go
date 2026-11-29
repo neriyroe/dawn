@@ -37,6 +37,7 @@ const (
 	Crash   Status = "crash" // the runner process ended before the test case reported a result
 	Skip    Status = "skip"
 	Timeout Status = "timeout"
+	XFail   Status = "xfail" // only in a results file: a failure that the -expect file expects, which Load reads as Fail
 )
 
 // All the status types
@@ -46,4 +47,10 @@ var AllStatuses = []Status{Pass, Warn, Fail, Crash, Skip, Timeout}
 // --failures-only keeps.
 func (s Status) isFailure() bool {
 	return s == Fail || s == Crash
+}
+
+// failedOrTimedOut returns true for the statuses of a test case that did not
+// pass: fail, crash and timeout.
+func (s Status) failedOrTimedOut() bool {
+	return s == Fail || s == Crash || s == Timeout
 }

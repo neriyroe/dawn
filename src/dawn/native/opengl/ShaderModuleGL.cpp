@@ -259,13 +259,13 @@ void GenerateTextureBuiltinFromUniformData(
 
         // Tint uses post-remapping binding points for textureBuiltinFromUniform options.
         tint::BindingPoint wgslBindPoint = {.group = query.group, .binding = query.binding};
+        tint::BindingPoint remappedBinding = bindings.texture.at(wgslBindPoint);
 
-        tint::BindingPoint remappedBinding;
-        if (bindings.texture.contains(wgslBindPoint)) {
-            remappedBinding = bindings.texture.at(wgslBindPoint);
-        } else {
-            remappedBinding = bindings.storage_texture.at(wgslBindPoint);
-        }
+        // Only sampled textures can have emulated queries for now.
+        // Storage textures share the 0-based FlatBindingIndex space and would collide, so we would
+        // need to do additional work to distinguish them.
+        DAWN_ASSERT(bindings.texture.contains(wgslBindPoint));
+
         textureBuiltinsFromUniform->ubo_contents.push_back({
             .offset = offset,
             .count = 1,
@@ -379,6 +379,20 @@ ResultOrUnknownError<std::string> ShaderModule::CompileShader(
         GenerateCombinedSamplerInfo(entryPointMetaData, bindings, layout, &combinedSamplers,
                                     &(req.tintOptions.sampler_texture_to_name),
                                     &(req.tintOptions.placeholder_sampler_bind_point));
+
+        // Each combined texture/sampler uses one GL texture unit per array element. Frontend
+        // validation can undercount them, since the GL backend may add additional combined
+        // samplers. This checks the final number prior to shader program linking to prevent
+        // creation of an invalid pipeline.
+        if (GetDevice()->IsToggleEnabled(Toggle::GLLimitTextureImageUnitsTo13)) {
+            uint32_t textureUnits = 0;
+            for (const CombinedSampler& combined : combinedSamplers) {
+                textureUnits += static_cast<uint32_t>(combined.textureLocation.shaderArraySize);
+            }
+            DAWN_INVALID_IF(textureUnits > kLimitedGLTextureImageUnits,
+                            "Stage (%s) uses %u texture units, more than the maximum of %u.", stage,
+                            textureUnits, kLimitedGLTextureImageUnits);
+        }
         *combinedSamplersOut = std::move(combinedSamplers);
     }
 
@@ -422,6 +436,10 @@ ResultOrUnknownError<std::string> ShaderModule::CompileShader(
 
     req.tintOptions.workarounds.hoist_constant_array_initializers =
         GetDevice()->IsToggleEnabled(Toggle::GLHoistConstantArrayInitializers);
+    req.tintOptions.workarounds.polyfill_pack_unpack_4x8_norm =
+        GetDevice()->IsToggleEnabled(Toggle::PolyfillPackUnpack4x8Norm);
+    req.tintOptions.workarounds.polyfill_bool_vec_dynamic_load =
+        GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
 
     // If the size or alignment of the vertex and fragment stage immediate variables differ (e.g.,
     // the vertex shader immediates contain a vec4 and the fragment shader do not), the generated

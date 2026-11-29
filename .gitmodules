@@ -201,6 +201,14 @@
 	path = third_party/libprotobuf-mutator/src
 	url = https://chromium.googlesource.com/external/github.com/google/libprotobuf-mutator.git
 	gclient-condition = dawn_standalone
+[submodule "third_party/fuzztest/src"]
+	path = third_party/fuzztest/src
+	url = https://chromium.googlesource.com/external/github.com/google/fuzztest.git
+	gclient-condition = dawn_standalone
+[submodule "third_party/re2/src"]
+	path = third_party/re2/src
+	url = https://chromium.googlesource.com/external/github.com/google/re2.git
+	gclient-condition = dawn_standalone
 [submodule "third_party/partition_alloc"]
 	path = third_party/partition_alloc
 	url = https://chromium.googlesource.com/chromium/src/base/allocator/partition_allocator.git
@@ -256,4 +264,12 @@
 [submodule "third_party/simdutf/src"]
 	path = third_party/simdutf/src
 	url = https://chromium.googlesource.com/chromium/src/third_party/simdutf
+	gclient-condition = dawn_standalone and checkout_v8
+[submodule "third_party/boringssl/src"]
+	path = third_party/boringssl/src
+	url = https://boringssl.googlesource.com/boringssl.git
+	gclient-condition = dawn_standalone and checkout_v8
+[submodule "third_party/nasm/src"]
+	path = third_party/nasm/src
+	url = https://chromium.googlesource.com/chromium/deps/nasm.git
 	gclient-condition = dawn_standalone and checkout_v8

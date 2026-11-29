@@ -159,7 +159,7 @@ if (NOT TARGET SPIRV-Tools AND
     add_subdirectory(${DAWN_SPIRV_TOOLS_DIR} "${CMAKE_CURRENT_BINARY_DIR}/spirv-tools" EXCLUDE_FROM_ALL)
 endif()
 
-if(NOT TARGET glslang AND (((TINT_BUILD_GLSL_WRITER OR TINT_BUILD_GLSL_VALIDATOR) AND TINT_BUILD_CMD_TOOLS) OR TINT_BUILD_MESA))
+if(NOT TARGET glslang AND (TINT_BUILD_GLSL_WRITER OR TINT_BUILD_GLSL_VALIDATOR) AND TINT_BUILD_CMD_TOOLS)
     set(SKIP_GLSLANG_INSTALL ON CACHE BOOL "" FORCE)
     set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
     message(STATUS "Dawn: using GLSLang at ${DAWN_GLSLANG_DIR}")
@@ -183,11 +183,6 @@ if (NOT TARGET glfw AND DAWN_USE_GLFW)
     add_subdirectory(${DAWN_GLFW_DIR} "${CMAKE_CURRENT_BINARY_DIR}/glfw3/src")
 endif()
 
-if (DAWN_BUILD_PROTOBUF AND NOT TARGET libprotobuf-mutator)
-    message(STATUS "Dawn: using LPM at ${DAWN_LPM_DIR}")
-    include("libprotobuf-mutator/BUILD.cmake")
-endif()
-
 if (NOT TARGET renderdoc-api)
     add_library(RenderDocApi INTERFACE)
     target_include_directories(RenderDocApi INTERFACE "renderdoc")
@@ -206,11 +201,6 @@ if (NOT TARGET Vulkan::Headers AND DAWN_ENABLE_VULKAN)
 
     set(VULKAN_HEADERS_ENABLE_MODULE OFF)
     add_subdirectory(${DAWN_VULKAN_HEADERS_DIR} "${CMAKE_CURRENT_BINARY_DIR}/vulkan-headers/src")
-endif()
-
-if (NOT TARGET Vulkan::Loader AND DAWN_ENABLE_VULKAN AND TINT_BUILD_FUZZER_VULKAN_SUPPORT)
-    message(STATUS "Dawn: using Vulkan::Loader at ${DAWN_VULKAN_LOADER_DIR}")
-    add_subdirectory(${DAWN_VULKAN_LOADER_DIR} "${CMAKE_CURRENT_BINARY_DIR}/vulkan-loader/src")
 endif()
 
 if (NOT TARGET Vulkan::UtilityHeaders AND DAWN_ENABLE_VULKAN)
@@ -368,10 +358,6 @@ endfunction()
 
 if (DAWN_USE_BUILT_DXC)
     AddSubdirectoryDXC()
-endif()
-
-if (TINT_BUILD_MESA)
-    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/mesa" "${CMAKE_CURRENT_BINARY_DIR}/mesa")
 endif()
 
 if (DAWN_USE_AGILITY_SDK AND NOT TARGET agility-sdk)

@@ -75,8 +75,6 @@ class RenderEncoderBase : public ProgrammableEncoder {
                                      BufferBase* drawCountBuffer = nullptr,
                                      uint64_t drawCountBufferOffset = 0);
 
-    void APISetPipeline(RenderPipelineBase* pipeline);
-
     void APISetVertexBuffer(uint32_t slot, BufferBase* buffer, uint64_t offset, uint64_t size);
     void APISetIndexBuffer(BufferBase* buffer,
                            wgpu::IndexFormat format,
@@ -85,7 +83,7 @@ class RenderEncoderBase : public ProgrammableEncoder {
 
     void APISetBindGroup(uint32_t groupIndex,
                          BindGroupBase* group,
-                         ityp::span<BindingIndex, const uint32_t> dynamicOffsets = {});
+                         ityp::span<DynamicOffsetsIndex, const uint32_t> dynamicOffsets = {});
 
     void APISetImmediates(uint32_t offset, Span<const std::byte> data);
 
@@ -103,6 +101,8 @@ class RenderEncoderBase : public ProgrammableEncoder {
                       StringView label);
 
     void DestroyImpl(DestroyReason reason) override;
+
+    bool SetPipelineCommon(RenderPipelineBase* pipeline);
 
     CommandBufferStateTracker mCommandBufferState;
     RenderPassResourceUsageTracker mUsageTracker;

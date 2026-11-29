@@ -244,7 +244,7 @@ def run_check(args):
     for key, value in new_addins.items():
         if key in old_addins:
             old_value = old_addins.pop(key)
-            if value != old_value:
+            if value.get("stable_version") != old_value.get("stable_version"):
                 print(f"Stable API entry '{key}' in dawn_version.json was "
                       f"modified from {old_value} to {value}. Existing stable "
                       f"API entries cannot be changed.")

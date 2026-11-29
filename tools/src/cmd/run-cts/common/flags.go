@@ -44,13 +44,14 @@ import (
 
 // Flags holds the common flags for all CTS runners
 type Flags struct {
-	Verbose          bool
+	Verbose          Verbosity
 	Colors           bool
 	FailuresOnly     bool
 	NumRunners       int
 	Log              string
 	ResultsPath      string
 	ExpectationsPath string
+	ExpectationsTags string
 	CTS              string // Path to the CTS directory or CTS zip
 	Node             string // Path to the Node executable
 	Npx              string // Path to the npx executable
@@ -61,13 +62,14 @@ type Flags struct {
 var ErrNodeNotFound = errors.New("cannot find path to node. Specify with --node")
 
 func (f *Flags) Register(fsReader oswrapper.FilesystemReader) {
-	flag.BoolVar(&f.Verbose, "verbose", false, "print extra information while testing")
+	flag.Var(&f.Verbose, "verbose", "how much to print, as -verbose=`level`: summary (the default: the lists of unexpected results and the counts), unexpected (also the output of each test case with an unexpected result), all (also the output of every other test case) or debug (also the commands that run-cts runs and Dawn's verbose output). -verbose without a level is -verbose=debug")
 	flag.BoolVar(&f.Colors, "colors", term.CanUseAnsiEscapeSequences(), "enable / disable colors")
 	flag.BoolVar(&f.FailuresOnly, "failures-only", false, "output only failures to log file")
 	flag.IntVar(&f.NumRunners, "j", runtime.NumCPU()/2, "number of concurrent runners. 0 runs serially")
 	flag.StringVar(&f.Log, "log", "", "path to log file of tests run and result")
-	flag.StringVar(&f.ResultsPath, "output", "", "path to write test results file")
-	flag.StringVar(&f.ExpectationsPath, "expect", "", "path to expectations file")
+	flag.StringVar(&f.ResultsPath, "output", "", "path to write the results to, as JSON: the status of each test case, xfail for a failure that the -expect file expects")
+	flag.StringVar(&f.ExpectationsPath, "expect", "", "path to expectations file: a results file written by -output, or a file in the format of webgpu-cts/expectations.txt. The test cases that it skips are not run, and the failures that it expects do not fail the run")
+	flag.StringVar(&f.ExpectationsTags, "expect-tags", "", "comma-separated tags that select the lines of an expectations.txt file. 'run-cts standalone' adds them to the tags that it works out from the OS, the GPU and the build")
 	flag.StringVar(&f.CTS, "cts", DefaultCtsPath(fsReader), "root directory of WebGPU CTS")
 	flag.StringVar(&f.Node, "node", fileutils.NodePath(fsReader), "path to node executable")
 	flag.StringVar(&f.Npx, "npx", DefaultNpxPath(), "path to npx executable")
@@ -109,9 +111,11 @@ func (f *Flags) Process(fsReaderWriter oswrapper.FilesystemReaderWriter) (*State
 
 	// If an expectations file was specified, load it.
 	if f.ExpectationsPath != "" {
-		if err := s.Expectations.Load(f.ExpectationsPath); err != nil {
+		if err := s.loadExpectations(f.ExpectationsPath, f.ExpectationsTags, fsReaderWriter); err != nil {
 			return nil, err
 		}
+	} else if f.ExpectationsTags != "" {
+		return nil, fmt.Errorf("-expect-tags needs -expect")
 	}
 
 	s.CTS = NewCTS(f.CTS, f.Npx, f.Node)
@@ -123,11 +127,11 @@ func (f *Flags) Process(fsReaderWriter oswrapper.FilesystemReaderWriter) (*State
 type State struct {
 	Stdout       io.WriteCloser
 	Log          Logger
-	Expectations Expectations
 	CTS          CTS
 	resultsPath  string
 	failuresOnly bool
 	logWriter    io.WriteCloser
+	expectFile   *expectationsFile // the -expect file
 }
 
 // Close closes s.Stdout and saves the results to the results path (if set)
@@ -138,14 +142,14 @@ func (s *State) Close(results Results) error {
 
 	// If an result file was specified, save results to it.
 	if s.resultsPath != "" {
-		expectations := Expectations{}
+		statuses := Expectations{}
 		for testCase, result := range results {
 			if !s.failuresOnly || result.Status.isFailure() {
-				expectations[testCase] = result.Status
+				statuses[testCase] = s.resultsFileStatus(testCase, result.Status)
 			}
 		}
 
-		if err := expectations.Save(s.resultsPath); err != nil {
+		if err := statuses.Save(s.resultsPath); err != nil {
 			return err
 		}
 	}

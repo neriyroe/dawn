@@ -263,11 +263,15 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
     // Temporarily only enable SharedBufferMemoryFromWindowsHandle on UMA.
     // TODO(386255678): enable SharedBufferMemoryFromWindowsHandle on other
     // architectures.
-    if (GetDeviceInfo().supportsExistingHeap && GetDeviceInfo().isUMA) {
+    // TODO(583539379): temporarily disable this feature on Intel.
+    if (GetDeviceInfo().supportsExistingHeap && GetDeviceInfo().isUMA &&
+        !gpu_info::IsIntel(mVendorId)) {
         EnableFeature(Feature::SharedBufferMemoryFromWindowsHandle);
     }
 
-    if (GetDeviceInfo().supportsExistingHeap && GetDeviceInfo().isUMA) {
+    // TODO(583539379): temporarily disable this feature on Intel.
+    if (GetDeviceInfo().supportsExistingHeap && GetDeviceInfo().isUMA &&
+        !gpu_info::IsIntel(mVendorId)) {
         EnableFeature(Feature::SharedBufferMemoryHostPointer);
     }
 
@@ -993,10 +997,10 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         deviceToggles->Default(Toggle::D3D12PolyfillReflectVec2F32, true);
     }
 
+    // TODO(crbug.com/583539379): disable this toggle on the drivers with the fix.
     if (gpu_info::IsIntel(vendorId)) {
-        // Workaround an Intel GPU hardware limitation that corrupts buffer<->texture copies with
-        // a large row pitch. See https://crbug.com/481934465.
-        deviceToggles->Default(Toggle::SplitBufferTextureCopyForOversizedRow, true);
+        deviceToggles->Default(Toggle::D3D12PersistentlyMapBuffersAndClearBufferBeforeDestroy,
+                               true);
 
         // The workaround below is needed on old Intel drivers and newer version of Windows 11.
         // See http://crbug.com/dawn/2308 for more information.
@@ -1022,9 +1026,6 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
     // See https://crbug.com/411268750 for more information.
     if (gpu_info::IsQualcommACPI(vendorId)) {
         deviceToggles->Default(Toggle::UsePackedDepth24UnormStencil8Format, true);
-        // Workaround a Qualcomm GPU limitation that wraps row offsets at 256 MiB in
-        // buffer<->texture copies (crbug.com/380487895).
-        deviceToggles->Default(Toggle::SplitBufferTextureCopyForOversizedRow, true);
     }
 
     // Enable the integer range analysis for shader robustness by default if the corresponding

@@ -97,9 +97,12 @@ class DynamicUploader : NonMovable {
   private:
     ResultOrError<UploadReservation> Reserve(uint64_t size, uint64_t offsetAlignment);
 
+    // A size the pool can keep rounds up to a power of two, so later uploads of the class reuse it.
+    uint64_t StagingSizeFor(uint64_t alignedSize) const;
     // A mapped staging buffer of exactly `size` bytes: an idle one of that size, else a new one.
     ResultOrError<Ref<BufferBase>> AcquireStaging(uint64_t size);
-    // Keeps a staging buffer no copy still reads for reuse, while the idle ones stay within their cap.
+    // Keeps a staging buffer no copy still reads for reuse, while the backend keeps staging mapped
+    // and the idle ones stay within their cap.
     void Recycle(Ref<BufferBase> buffer);
     // The serial of the oldest copy still reading staging, or kMaxExecutionSerial when none is.
     ExecutionSerial OldestStagingSerial() const;
@@ -113,7 +116,7 @@ class DynamicUploader : NonMovable {
     };
     std::vector<std::unique_ptr<RingBuffer>> mRingBuffers;
 
-    // Whole staging buffers of uploads too large for a ring, until the serial of their copy completes.
+    // Whole staging buffers of uploads no ring takes, until the serial of their copy completes.
     SerialQueue<ExecutionSerial, Ref<BufferBase>> mStagingInFlight;
     // Idle staging buffers by size, still mapped, until a reuse or a load boundary's ReduceMemoryUsage.
     std::map<uint64_t, std::vector<Ref<BufferBase>>> mIdleStaging;

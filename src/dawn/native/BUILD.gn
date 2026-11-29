@@ -90,6 +90,7 @@ config("vulkan_utility_libraries_include") {
 
 dawn_json_generator("utils_gen") {
   target = "native_utils"
+  addin_jsons = [ "${dawn_root}/src/dawn/dawn_version.json" ]
   inputs = [
     "${dawn_root}/src/dawn/dawn_native.json",
     "${dawn_template_dir}/dawn/api_structs.h.tmpl",
@@ -192,7 +193,6 @@ if (dawn_standalone && (dawn_enable_d3d11 || dawn_enable_d3d12)) {
 source_set("sources") {
   deps = [
     ":headers",
-    ":utils_gen",
     "${dawn_root}/src/dawn/common",
     "${dawn_root}/src/dawn/utils:system_utils",
     "${dawn_root}/src/tint/api",
@@ -219,6 +219,7 @@ source_set("sources") {
   # FooBackend.cpp need to be public deps so they are propagated to the
   # dawn native target
   public_deps = [
+    ":utils_gen",
     "${dawn_abseil_dir}:absl",
     "${dawn_root}/src/dawn/partition_alloc:raw_ptr",
     "${dawn_root}/src/dawn/platform",
@@ -235,8 +236,8 @@ source_set("sources") {
   sources += [
     "Adapter.cpp",
     "Adapter.h",
-    "ApplyClearColorValueWithDrawHelper.cpp",
-    "ApplyClearColorValueWithDrawHelper.h",
+    "ApplyClearWithDrawHelper.cpp",
+    "ApplyClearWithDrawHelper.h",
     "AsyncTask.cpp",
     "AsyncTask.h",
     "AttachmentState.cpp",
@@ -338,6 +339,7 @@ source_set("sources") {
     "Format.cpp",
     "Format.h",
     "Forward.h",
+    "FutureResult.h",
     "ImmediatesLayout.cpp",
     "ImmediatesLayout.h",
     "ImmediatesTracker.h",
@@ -556,6 +558,7 @@ source_set("sources") {
       "d3d11/CommandRecordingContextD3D11.h",
       "d3d11/ComputePipelineD3D11.cpp",
       "d3d11/ComputePipelineD3D11.h",
+      "d3d11/CreateShaderTaskD3D11.h",
       "d3d11/DeviceD3D11.cpp",
       "d3d11/DeviceD3D11.h",
       "d3d11/DeviceInfoD3D11.cpp",
@@ -754,7 +757,6 @@ source_set("sources") {
       "metal/TextureMTL.mm",
       "metal/UtilsMetal.h",
       "metal/UtilsMetal.mm",
-      "metal/VertexBufferTrackerMTL.h",
     ]
 
     # If a "build with ARC" config is present, remove it.
@@ -1089,6 +1091,13 @@ dawn_component("native") {
   sources = [ "DawnNative.cpp" ]
   configs = [ ":internal" ]
   public_configs = [ ":vulkan_rpath" ]
+
+  # DawnNative.cpp includes utils/RenderDoc.h for the RenderDoc capture
+  # functions.
+  if (dawn_enable_d3d12 || (dawn_enable_vulkan && !is_fuchsia)) {
+    defines = [ "DAWN_ENABLE_RENDERDOC" ]
+    include_dirs = [ "$dawn_root/third_party/renderdoc" ]
+  }
 
   if (dawn_enable_d3d11 || dawn_enable_d3d12) {
     sources += [ "d3d/D3DBackend.cpp" ]

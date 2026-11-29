@@ -56,7 +56,6 @@
 #include "src/dawn/native/metal/StorageBufferLengthTrackerMTL.h"
 #include "src/dawn/native/metal/TextureMTL.h"
 #include "src/dawn/native/metal/UtilsMetal.h"
-#include "src/dawn/native/metal/VertexBufferTrackerMTL.h"
 #include "src/dawn/platform/metrics/HistogramMacros.h"
 #include "src/utils/assert.h"
 #include "src/utils/compiler.h"
@@ -640,6 +639,15 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* commandContext
                     RecordWriteBuffer(commandContext, mCommands.NextCommand<WriteBufferCmd>()));
                 break;
             }
+            case Command::SetResourceUsage: {
+                SetResourceUsageCmd* cmd = mCommands.NextCommand<SetResourceUsageCmd>();
+                UsageBindingResource resource{
+                    .buffer = cmd->buffer.Get(),
+                    .texture = cmd->texture.Get(),
+                };
+                cmd->table->SetResourceUsage(&resource, cmd->usage);
+                break;
+            }
             default: {
                 DAWN_UNREACHABLE();
             }
@@ -800,9 +808,10 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
 
             case Command::SetBindGroup: {
                 SetBindGroupCmd* cmd = mCommands.NextCommand<SetBindGroupCmd>();
-                ityp::span<BindingIndex, const uint32_t> dynamicOffsets;
-                if (cmd->dynamicOffsetCount != BindingIndex{0u}) {
-                    dynamicOffsets = mCommands.NextData<uint32_t>(cmd->dynamicOffsetCount);
+                ityp::span<DynamicOffsetsIndex, const BufferDynamicOffset> dynamicOffsets;
+                if (cmd->dynamicOffsetCount != DynamicOffsetsIndex{0u}) {
+                    dynamicOffsets =
+                        mCommands.NextData<BufferDynamicOffset>(cmd->dynamicOffsetCount);
                 }
 
                 bindGroups.OnSetBindGroup(cmd->index, ToBackend(cmd->group.Get()), dynamicOffsets);
@@ -854,6 +863,16 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
             case Command::SetResourceTable: {
                 return DAWN_UNRECOVERABLE_ERROR(
                     "ResourceTable currently not supported in Compute passes on Metal.");
+            }
+
+            case Command::SetResourceUsage: {
+                SetResourceUsageCmd* cmd = mCommands.NextCommand<SetResourceUsageCmd>();
+                UsageBindingResource resource{
+                    .buffer = cmd->buffer.Get(),
+                    .texture = cmd->texture.Get(),
+                };
+                cmd->table->SetResourceUsage(&resource, cmd->usage);
+                break;
             }
 
             default: {
@@ -971,7 +990,6 @@ MaybeError CommandBuffer::RecordRenderPass(
     IndirectDrawIndex indirectDrawIndex{0u};
 
     StorageBufferLengthTracker storageBufferLengths{GetDevice()};
-    VertexBufferTracker vertexBuffers(&storageBufferLengths);
     BindGroupTracker bindGroups(&storageBufferLengths,
                                 GetDevice()->IsToggleEnabled(Toggle::MetalUseArgumentBuffers));
 
@@ -1001,9 +1019,8 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::Draw: {
                 DrawCmd* draw = iter->NextCommand<DrawCmd>();
 
-                vertexBuffers.Apply(encoder, lastPipeline, enableVertexPulling);
                 bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline, enableVertexPulling);
+                storageBufferLengths.Apply(lastPipeline);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 // The instance count must be non-zero, otherwise no-op
@@ -1030,11 +1047,12 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::DrawMeshTasks: {
                 DrawMeshTasksCmd* draw = iter->NextCommand<DrawMeshTasksCmd>();
                 bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline, false);
+                storageBufferLengths.Apply(lastPipeline);
                 immediates.Apply(encoder, &storageBufferLengths);
                 if (draw->groupCountX && draw->groupCountY && draw->groupCountZ) {
                     lastPipeline->GetMeshPipeline()->Draw(
-                        encoder, MTLSizeMake(draw->groupCountX, draw->groupCountY, draw->groupCountZ));
+                        encoder,
+                        MTLSizeMake(draw->groupCountX, draw->groupCountY, draw->groupCountZ));
                     didDrawInCurrentOcclusionQuery = true;
                 }
                 break;
@@ -1043,9 +1061,8 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::DrawIndexed: {
                 DrawIndexedCmd* draw = iter->NextCommand<DrawIndexedCmd>();
 
-                vertexBuffers.Apply(encoder, lastPipeline, enableVertexPulling);
                 bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline, enableVertexPulling);
+                storageBufferLengths.Apply(lastPipeline);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 // The index and instance count must be non-zero, otherwise no-op
@@ -1080,9 +1097,8 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::DrawIndirect: {
                 DrawIndirectCmd* draw = iter->NextCommand<DrawIndirectCmd>();
 
-                vertexBuffers.Apply(encoder, lastPipeline, enableVertexPulling);
                 bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline, enableVertexPulling);
+                storageBufferLengths.Apply(lastPipeline);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 IndirectDrawMetadata::ValidatedIndirectDraw validatedDraw =
@@ -1103,9 +1119,8 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::DrawIndexedIndirect: {
                 DrawIndexedIndirectCmd* draw = iter->NextCommand<DrawIndexedIndirectCmd>();
 
-                vertexBuffers.Apply(encoder, lastPipeline, enableVertexPulling);
                 bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline, enableVertexPulling);
+                storageBufferLengths.Apply(lastPipeline);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 IndirectDrawMetadata::ValidatedIndirectDraw validatedDraw =
@@ -1129,9 +1144,8 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::MultiDrawIndirect: {
                 iter->NextCommand<MultiDrawIndirectCmd>();
 
-                vertexBuffers.Apply(encoder, lastPipeline, enableVertexPulling);
                 bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline, enableVertexPulling);
+                storageBufferLengths.Apply(lastPipeline);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 ExecuteMultiDraw(multiDrawExecutions[multiDrawIndex], encoder);
@@ -1141,9 +1155,8 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::MultiDrawIndexedIndirect: {
                 iter->NextCommand<MultiDrawIndexedIndirectCmd>();
 
-                vertexBuffers.Apply(encoder, lastPipeline, enableVertexPulling);
                 bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline, enableVertexPulling);
+                storageBufferLengths.Apply(lastPipeline);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 ExecuteMultiDraw(multiDrawExecutions[multiDrawIndex], encoder);
@@ -1179,7 +1192,6 @@ MaybeError CommandBuffer::RecordRenderPass(
                     break;
                 }
 
-                vertexBuffers.OnSetPipeline(lastPipeline, newPipeline);
                 bindGroups.OnSetPipeline(newPipeline);
                 immediates.OnSetPipeline(newPipeline);
                 storageBufferLengths.OnSetPipeline(newPipeline);
@@ -1206,9 +1218,9 @@ MaybeError CommandBuffer::RecordRenderPass(
 
             case Command::SetBindGroup: {
                 SetBindGroupCmd* cmd = iter->NextCommand<SetBindGroupCmd>();
-                ityp::span<BindingIndex, const uint32_t> dynamicOffsets;
-                if (cmd->dynamicOffsetCount != BindingIndex{0u}) {
-                    dynamicOffsets = iter->NextData<uint32_t>(cmd->dynamicOffsetCount);
+                ityp::span<DynamicOffsetsIndex, const BufferDynamicOffset> dynamicOffsets;
+                if (cmd->dynamicOffsetCount != DynamicOffsetsIndex{0u}) {
+                    dynamicOffsets = iter->NextData<BufferDynamicOffset>(cmd->dynamicOffsetCount);
                 }
 
                 bindGroups.OnSetBindGroup(cmd->index, ToBackend(cmd->group.Get()), dynamicOffsets);
@@ -1236,9 +1248,30 @@ MaybeError CommandBuffer::RecordRenderPass(
 
             case Command::SetVertexBuffer: {
                 SetVertexBufferCmd* cmd = iter->NextCommand<SetVertexBufferCmd>();
+                auto buffer = ToBackend(cmd->buffer.Get());
+                buffer->TrackUsage();
+                id<MTLBuffer> mtlBuffer = buffer->GetMTLBuffer();
 
-                vertexBuffers.OnSetVertexBuffer(cmd->slot, ToBackend(cmd->buffer.Get()),
-                                                cmd->offset);
+                if (enableVertexPulling) {
+                    // The binding size for a vertex buffer must always be at least 4 so we can do
+                    // clamping.
+                    uint64_t bindingSize = std::max(4ull, cmd->buffer->GetSize() - cmd->offset);
+                    // (BufferMTL reserves an extra 4 bytes for us in case we're at the very end of
+                    // the buffer.)
+                    DAWN_ASSERT(cmd->offset + bindingSize <= cmd->buffer->GetAllocatedSize());
+
+                    // Insert lengths for vertex buffers bound as storage buffers
+                    storageBufferLengths.data[SingleShaderStage::Vertex]
+                                             [VertexBufferSlotToLengthArrayIndex(cmd->slot)] =
+                        checked_cast<BufferBindingSize32>(bindingSize);
+                    storageBufferLengths.dirtyStages |= wgpu::ShaderStage::Vertex;
+                }
+
+                NSUInteger offset = dchecked_cast<NSUInteger>(cmd->offset);
+                NSUInteger mtlIndex = uint32_t{VertexBufferSlotToMetalBufferIndex(cmd->slot)};
+                [encoder setVertexBuffers:&mtlBuffer
+                                  offsets:&offset
+                                withRange:NSMakeRange(mtlIndex, 1)];
                 break;
             }
 

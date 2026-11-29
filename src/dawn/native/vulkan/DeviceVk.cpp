@@ -735,6 +735,13 @@ ResultOrError<VulkanDeviceKnobs> Device::CreateDevice(VkPhysicalDevice vkPhysica
         featuresChain.Add(&usedKnobs.shaderIntegerDotProductFeatures);
     }
 
+    if (mDeviceInfo.HasExt(DeviceExt::FloatControls2)) {
+        DAWN_ASSERT(usedKnobs.HasExt(DeviceExt::FloatControls2));
+
+        usedKnobs.floatControls2Features = mDeviceInfo.floatControls2Features;
+        featuresChain.Add(&usedKnobs.floatControls2Features);
+    }
+
     if (mDeviceInfo.features.samplerAnisotropy == VK_TRUE) {
         usedKnobs.features.samplerAnisotropy = VK_TRUE;
     }
@@ -863,6 +870,15 @@ ResultOrError<VulkanDeviceKnobs> Device::CreateDevice(VkPhysicalDevice vkPhysica
                     &usedKnobs.shaderFloat16Int8Features,
                     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR);
             }
+        }
+
+        // If bfloat16 is available for cooperative matrices, enable it.
+        if (mDeviceInfo.bfloat16Features.shaderBFloat16Type == VK_TRUE &&
+            mDeviceInfo.bfloat16Features.shaderBFloat16CooperativeMatrix == VK_TRUE) {
+            usedKnobs.bfloat16Features.shaderBFloat16Type = VK_TRUE;
+            usedKnobs.bfloat16Features.shaderBFloat16CooperativeMatrix = VK_TRUE;
+            featuresChain.Add(&usedKnobs.bfloat16Features,
+                              VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_BFLOAT16_FEATURES_KHR);
         }
 
         // If robustBufferAccess2 is enabled and cooperativeMatrixRobustBufferAccess is available,
@@ -1515,7 +1531,7 @@ void Device::SetLabelImpl() {
     SetDebugName(this, VK_OBJECT_TYPE_DEVICE, mVkDevice, "Dawn_Device", GetLabel());
 }
 
-bool Device::ReduceMemoryUsageImpl() {
+ResultOrError<bool> Device::ReduceMemoryUsageImpl() {
     GetResourceMemoryAllocator()->FreeRecycledMemory();
 
     GetFramebufferCache()->Clear();
@@ -1545,9 +1561,7 @@ bool Device::ReduceMemoryUsageImpl() {
         queue->GetPendingRecordingContext();
     }
 
-    if (ConsumedError(TickImpl())) {
-        return false;
-    }
+    DAWN_TRY(TickImpl());
     DAWN_ASSERT(deletionSerial <= queue->GetLastSubmittedCommandSerial());
 
     // Check again if there is anything left to delete as tick might have deleted objects.

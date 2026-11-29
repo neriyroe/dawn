@@ -49,6 +49,7 @@
 #include "src/dawn/native/ResourceTable.h"
 #include "src/dawn/native/utils/NativeHelpers.h"
 #include "src/utils/compiler.h"
+#include "src/utils/span.h"
 
 namespace dawn::native {
 
@@ -86,7 +87,7 @@ ResultOrError<ComputePipelineBase*> GetOrCreateIndirectDispatchValidationPipelin
         }
 
         @group(0) @binding(0) var<uniform> uniformParams: UniformParams;
-        @group(0) @binding(1) var<storage, read_write> clientParams: IndirectParams;
+        @group(0) @binding(1) var<storage, read> clientParams: IndirectParams;
         @group(0) @binding(2) var<storage, read_write> validatedParams: ValidatedParams;
 
         @compute @workgroup_size(1, 1, 1)
@@ -125,7 +126,7 @@ ResultOrError<ComputePipelineBase*> GetOrCreateIndirectDispatchValidationPipelin
                         device,
                         {
                             {0, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::Uniform},
-                            {1, wgpu::ShaderStage::Compute, kInternalStorageBufferBinding},
+                            {1, wgpu::ShaderStage::Compute, kInternalReadOnlyStorageBufferBinding},
                             {2, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::Storage},
                         },
                         /* allowInternalBinding */ true));
@@ -394,7 +395,7 @@ ComputePassEncoder::TransformIndirectDispatchBuffer(Ref<BufferBase> indirectBuff
     Ref<BufferBase> validatedIndirectBuffer = scratchBuffer.GetBuffer();
 
     Ref<BindGroupBase> validationBindGroup;
-    DAWN_ASSERT(indirectBuffer->GetInternalUsage() & kInternalStorageBuffer);
+    DAWN_ASSERT(indirectBuffer->GetInternalUsage() & kReadOnlyStorageBuffer);
     DAWN_TRY_ASSIGN(validationBindGroup,
                     utils::MakeBindGroup(device, layout,
                                          {
@@ -504,6 +505,9 @@ void ComputePassEncoder::APISetPipeline(ComputePipelineBase* pipeline) {
             }
 
             mCommandBufferState.SetComputePipeline(pipeline);
+            if (GetDevice()->IsToggleEnabled(Toggle::BackendPipelineDeferredCreation)) {
+                mCommandEncoder->TrackUsedComputePipeline(pipeline);
+            }
 
             SetComputePipelineCmd* cmd =
                 allocator->Allocate<SetComputePipelineCmd>(Command::SetComputePipeline);
@@ -543,9 +547,40 @@ void ComputePassEncoder::APISetResourceTable(ResourceTableBase* table) {
         "encoding %s.SetResourceTable(%s).", this, table);
 }
 
-void ComputePassEncoder::APISetBindGroup(uint32_t groupIndexIn,
-                                         BindGroupBase* group,
-                                         ityp::span<BindingIndex, const uint32_t> dynamicOffsets) {
+void ComputePassEncoder::APISetResourceUsage(ResourceTableBase* table,
+                                             const UsageBindingResource* resource,
+                                             wgpu::ResourceTableUsage usage) {
+    mEncodingContext->TryEncode(
+        this,
+        [&](CommandAllocator* allocator) -> MaybeValError {
+            if (GetDevice()->IsValidationEnabled()) {
+                DAWN_TRY(ValidateSetResourceUsage(GetDevice(), table, resource, usage));
+            }
+
+            mUsageTracker.AddReferencedResourceTable(table);
+            if (resource->buffer != nullptr) {
+                mUsageTracker.AddReferencedBuffer(resource->buffer);
+            }
+            if (resource->texture != nullptr) {
+                mUsageTracker.AddReferencedTexture(resource->texture);
+            }
+
+            SetResourceUsageCmd* cmd =
+                allocator->Allocate<SetResourceUsageCmd>(Command::SetResourceUsage);
+            cmd->table = table;
+            cmd->buffer = resource->buffer;
+            cmd->texture = resource->texture;
+            cmd->usage = usage;
+            return {};
+        },
+        "encoding %s.SetResourceUsage(%s, %p, %s).", this, table, resource, usage);
+}
+
+void ComputePassEncoder::APISetBindGroup(
+    uint32_t groupIndexIn,
+    BindGroupBase* group,
+    ityp::span<DynamicOffsetsIndex, const uint32_t> dynamicOffsetsIn) {
+    auto dynamicOffsets = CastIntSpan<const BufferDynamicOffset>(dynamicOffsetsIn);
     mEncodingContext->TryEncode(
         this,
         [&](CommandAllocator* allocator) -> MaybeValError {
@@ -578,7 +613,7 @@ void ComputePassEncoder::APISetImmediates(uint32_t offset, Span<const std::byte>
             }
 
             RecordSetImmediates(allocator, offset, data);
-            mCommandBufferState.SetImmediateData(offset, data.size());
+            mCommandBufferState.SetImmediateData(offset, data);
             return {};
         },
         "encoding %s.SetImmediates(%u, %u, ...).", this, offset, data.size());
@@ -622,15 +657,24 @@ void ComputePassEncoder::AddDispatchSyncScope(DispatchResourceUsageTracker scope
 }
 
 void ComputePassEncoder::RestoreCommandBufferState(CommandBufferStateTracker state) {
-    // Encode commands for the backend to restore the pipeline and bind groups.
+    // Encode commands for the backend to restore the pipeline, bind groups, and immediates.
     if (state.HasPipeline()) {
         APISetPipeline(state.GetComputePipeline());
     }
     for (auto i : Range(kMaxBindGroupsTyped)) {
         BindGroupBase* bg = state.GetBindGroup(i);
         if (bg != nullptr) {
-            APISetBindGroup(static_cast<uint32_t>(i), bg, state.GetDynamicOffsets(i));
+            APISetBindGroup(static_cast<uint32_t>(i), bg,
+                            CastIntSpan<const uint32_t>(state.GetDynamicOffsets(i)));
         }
+    }
+
+    // TODO(crbug.com/435317394): Restore the resource table as well.
+
+    for (auto [offset, size] : IterateRanges(state.GetImmediateDataMask())) {
+        uint32_t byteOffset = static_cast<uint32_t>(offset) * kImmediateElementByteSize;
+        APISetImmediates(byteOffset, state.GetImmediateData().subspan(
+                                         byteOffset, size * kImmediateElementByteSize));
     }
 
     // Restore the frontend state tracking information.

@@ -38,6 +38,7 @@
 #include "src/dawn/native/DynamicUploader.h"
 #include "src/dawn/native/Instance.h"
 #include "src/dawn/native/Texture.h"
+#include "src/dawn/native/utils/RenderDoc.h"
 #include "src/utils/log.h"
 #include "tint/tint.h"
 
@@ -55,6 +56,11 @@ const DawnProcTable& GetProcsAutogen();
 const DawnProcTable& GetProcs() {
     return GetProcsAutogen();
 }
+
+std::vector<const char*> GetTogglesUsed(const wgpu::Instance& instance) {
+    return FromAPI(instance.Get())->GetTogglesUsed();
+}
+
 std::vector<const char*> GetTogglesUsed(const wgpu::Adapter& adapter) {
     return FromAPI(adapter.Get())->GetTogglesUsed();
 }
@@ -236,6 +242,18 @@ bool IsTextureSubresourceInitialized(WGPUTexture texture,
     return textureBase->IsSubresourceContentInitialized(range);
 }
 
+// Generated in ProcTable.cpp for entry points in Dawn's stable C ABI.
+WGPUProc NativeStableGetProcAddress(WGPUStringView procName);
+std::vector<std::string_view> GetStableProcMapNamesForTestingAutogen();
+
+WGPUProc GetStableProcAddress(WGPUStringView procName) {
+    return NativeStableGetProcAddress(procName);
+}
+
+std::vector<std::string_view> GetStableProcMapNamesForTesting() {
+    return GetStableProcMapNamesForTestingAutogen();
+}
+
 DAWN_NATIVE_EXPORT bool DeviceTick(WGPUDevice device) {
     return FromAPI(device)->APITick();
 }
@@ -325,6 +343,22 @@ void PerformIdleTasks(const wgpu::Device& device) {
 
 bool IsDeviceLost(WGPUDevice device) {
     return FromAPI(device)->IsLost();
+}
+
+bool StartRenderDocCapture(WGPUDevice device) {
+#if defined(DAWN_ENABLE_RENDERDOC)
+    return utils::StartRenderDocCapture(FromAPI(device));
+#else
+    return false;
+#endif
+}
+
+bool EndRenderDocCapture(WGPUDevice device, const char* comments) {
+#if defined(DAWN_ENABLE_RENDERDOC)
+    return utils::EndRenderDocCapture(FromAPI(device), comments);
+#else
+    return false;
+#endif
 }
 
 }  // namespace dawn::native

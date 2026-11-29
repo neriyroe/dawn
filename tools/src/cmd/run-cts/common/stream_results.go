@@ -91,7 +91,7 @@ func StreamResults(
 	colors bool,
 	failuresOnly bool,
 	state State,
-	verbose bool,
+	verbosity Verbosity,
 	coverage *Coverage, // Optional coverage generation info
 	numTestCases int, // Total number of test cases
 	stream <-chan Result,
@@ -116,7 +116,7 @@ func StreamResults(
 	}
 
 	// Pull test results as they become available.
-	// Update the status counts, and print any failures (or all test results if --verbose)
+	// Update the status counts, and print the results that verbosity selects.
 	progressUpdateRate := time.Millisecond * 10
 	if !colors {
 		// No colors == no cursor control. Reduce progress updates so that
@@ -129,20 +129,23 @@ func StreamResults(
 		covTree = &cov.Tree{}
 	}
 
+	lists := resultLists{withExpectationsFile: state.HasExpectationsFile()}
+
 	start := time.Now()
 	for res := range stream {
 		state.Log.logResults(res, failuresOnly)
 		results[res.TestCase] = res
-		expected := state.Expectations[res.TestCase]
+		expectation := state.expectation(res.TestCase)
 		exStatus := expectedStatus{
 			status:   res.Status,
-			expected: expected == res.Status,
+			expected: !expectation.results.unexpected(res.Status),
 		}
 		numByExpectedStatus[exStatus] = numByExpectedStatus[exStatus] + 1
+		if !exStatus.expected {
+			lists.add(res)
+		}
 		name := res.TestCase
-		if verbose ||
-			res.Error != nil ||
-			(exStatus.status != Pass && exStatus.status != Skip && !exStatus.expected) {
+		if verbosity.printsOutput(res, !exStatus.expected) {
 			buf := &bytes.Buffer{}
 			fmt.Fprint(buf, statusColor[res.Status])
 			if res.Message != "" {
@@ -152,7 +155,7 @@ func StreamResults(
 			} else {
 				fmt.Fprintf(buf, "%v - %v", name, res.Status)
 			}
-			if expected != "" {
+			if expected := expectation.results.displayStatus(); expected != "" {
 				fmt.Fprintf(buf, " [%v -> %v]", expected, res.Status)
 			}
 			fmt.Fprintln(buf)
@@ -177,34 +180,27 @@ func StreamResults(
 	// All done. Print final stats.
 	fmt.Fprintf(stdout, "\nCompleted in %v\n", timeTaken)
 
-	var numExpectedByStatus map[Status]int
-	if state.Expectations != nil {
-		// The status of each testcase that was run
-		numExpectedByStatus = map[Status]int{}
-		for t, s := range state.Expectations {
-			if _, wasTested := results[t]; wasTested {
-				numExpectedByStatus[s] = numExpectedByStatus[s] + 1
-			}
-		}
-	}
+	lists.print(stdout)
 
 	unexpectedFailures := 0
+	expectedFailures := 0
 	for _, s := range AllStatuses {
 		// number of tests, just run, that resulted in the given status
 		numByStatus := numByExpectedStatus[expectedStatus{s, true}] +
 			numByExpectedStatus[expectedStatus{s, false}]
-		// difference in number of tests that had the given status from the
-		// expected number (taken from the expectations file)
-		diffFromExpected := 0
-		if numExpectedByStatus != nil {
-			diffFromExpected = numByStatus - numExpectedByStatus[s]
+		// The failures that the -expect file expects are counted as XFAIL.
+		failed := s.failedOrTimedOut()
+		if failed {
+			expectedFailures += numByExpectedStatus[expectedStatus{s, true}]
+			numByStatus = numByExpectedStatus[expectedStatus{s, false}]
 		}
-		if numByStatus == 0 && diffFromExpected == 0 {
+		if numByStatus == 0 {
 			continue
 		}
 
+		numUnexpected := numByExpectedStatus[expectedStatus{s, false}]
 		if s.isFailure() {
-			unexpectedFailures += 1
+			unexpectedFailures += numUnexpected
 		}
 
 		fmt.Fprint(stdout, term.Bold, statusColor[s])
@@ -217,12 +213,15 @@ func StreamResults(
 		fmt.Fprint(stdout, term.Reset)
 		fmt.Fprint(stdout, alignRight("("+percentage(numByStatus, numTestCases)+")", 6))
 
-		if diffFromExpected != 0 {
-			fmt.Fprint(stdout, term.Bold, " [")
-			fmt.Fprintf(stdout, "%+d", diffFromExpected)
-			fmt.Fprint(stdout, term.Reset, "]")
+		if !failed && numUnexpected > 0 {
+			fmt.Fprint(stdout, term.Bold, " [", numUnexpected, " unexpected]", term.Reset)
 		}
 		fmt.Fprintln(stdout)
+	}
+	if expectedFailures > 0 {
+		fmt.Fprint(stdout, term.Bold, term.Yellow, alignRight("XFAIL: ", 10), term.Reset)
+		fmt.Fprint(stdout, term.Bold, alignLeft(expectedFailures, 10), term.Reset)
+		fmt.Fprintln(stdout, alignRight("("+percentage(expectedFailures, numTestCases)+")", 6))
 	}
 
 	if coverage != nil {

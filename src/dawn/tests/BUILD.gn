@@ -232,8 +232,8 @@ dawn_nocompile_source_set("nocompile_sources") {
 }
 
 dawn_test("dawn_unittests") {
+  public_deps = [ ":mock_webgpu_gen" ]
   deps = [
-    ":mock_webgpu_gen",
     ":native_mocks_sources",
     ":nocompile_sources",
     ":partition_alloc_support",
@@ -290,7 +290,9 @@ dawn_test("dawn_unittests") {
     "unittests/EnumMaskIteratorTests.cpp",
     "unittests/EnumeratorTests.cpp",
     "unittests/ErrorTests.cpp",
+    "unittests/ExternalTextureParamsTests.cpp",
     "unittests/FeatureTests.cpp",
+    "unittests/FutureResultTests.cpp",
     "unittests/GPUInfoTests.cpp",
     "unittests/GetProcAddressTests.cpp",
     "unittests/ITypArrayTests.cpp",
@@ -384,6 +386,7 @@ dawn_test("dawn_unittests") {
     "unittests/validation/ResourceUsageTrackingTests.cpp",
     "unittests/validation/SamplerValidationTests.cpp",
     "unittests/validation/ShaderModuleValidationTests.cpp",
+    "unittests/validation/StableInstanceValidationTests.cpp",
     "unittests/validation/StorageTextureValidationTests.cpp",
     "unittests/validation/TexelBufferValidationTests.cpp",
     "unittests/validation/TextureSubresourceTests.cpp",
@@ -713,6 +716,7 @@ source_set("end2end_tests_sources") {
     "end2end/ShaderF16Tests.cpp",
     "end2end/ShaderIOPolyfillTests.cpp",
     "end2end/ShaderModuleCachingTests.cpp",
+    "end2end/ShaderPoisonTests.cpp",
     "end2end/ShaderPrintTests.cpp",
     "end2end/ShaderTests.cpp",
     "end2end/ShaderValidationTests.cpp",
@@ -915,6 +919,7 @@ source_set("white_box_tests_sources") {
 
   if (dawn_enable_d3d12) {
     sources += [
+      "white_box/D3D12BufferPersistentMappingTests.cpp",
       "white_box/D3D12DescriptorHeapTests.cpp",
       "white_box/D3D12IndirectDrawBatchingTests.cpp",
       "white_box/D3D12ResidencyTests.cpp",

@@ -754,5 +754,160 @@ INSTANTIATE_TEST_SUITE_P(
         IntegerSampleCase{"%u32", "%vec4u", "%coord3", "OpImageSampleProjImplicitLod"},
         IntegerSampleCase{"%u32", "%vec4u", "%coord3 Lod %f32_0", "OpImageSampleProjExplicitLod"}));
 
+// Vulkan memory model image operands are passed through: the mask literal is followed by the
+// scope ids. https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html#Image_Operands
+std::string MemoryModelImageModule(std::string body) {
+    return R"(
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpMemoryModel Logical Vulkan
+               OpEntryPoint GLCompute %main "main"
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %img DescriptorSet 0
+               OpDecorate %img Binding 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+        %u32 = OpTypeInt 32 0
+        %i32 = OpTypeInt 32 1
+        %f32 = OpTypeFloat 32
+      %vec2i = OpTypeVector %i32 2
+      %vec4f = OpTypeVector %f32 4
+    %vec4f_0 = OpConstantNull %vec4f
+      %coord = OpConstantNull %vec2i
+  %workgroup = OpConstant %u32 2
+     %img_ty = OpTypeImage %f32 2D 0 0 0 2 Rgba32f
+    %img_ptr = OpTypePointer UniformConstant %img_ty
+        %img = OpVariable %img_ptr UniformConstant
+       %main = OpFunction %void None %fn
+      %start = OpLabel
+          %i = OpLoad %img_ty %img
+)" + body +
+           R"(
+               OpReturn
+               OpFunctionEnd
+)";
+}
+
+// OpImageRead emits the mask followed by the MakeTexelVisible scope id.
+TEST_F(SpirvParserTest, ImageRead_MakeTexelVisible) {
+    EXPECT_IR_SPV(MemoryModelImageModule(R"(
+          %1 = OpImageRead %vec4f %i %coord MakeTexelVisible|NonPrivateTexel %workgroup
+)"),
+                  R"(
+$B1: {  # root
+  %1:ptr<handle, spirv.image<f32, 2d, not_depth, non_arrayed, single_sampled, rw_op_compatible, rgba32float, read_write>, read> = var @binding_point(0, 0)
+}
+
+%main = @compute @workgroup_size(1u, 1u, 1u) func():void {
+  $B2: {
+    %3:spirv.image<f32, 2d, not_depth, non_arrayed, single_sampled, rw_op_compatible, rgba32float, read_write> = load %1
+    %4:vec4<f32> = spirv.image_read %3, vec2<i32>(0i), 1536u, 2u
+    ret
+  }
+}
+)",
+                  SPV_ENV_VULKAN_1_1);
+}
+
+// OpImageWrite emits the mask followed by the MakeTexelAvailable scope id.
+TEST_F(SpirvParserTest, ImageWrite_MakeTexelAvailable) {
+    EXPECT_IR_SPV(MemoryModelImageModule(R"(
+               OpImageWrite %i %coord %vec4f_0 MakeTexelAvailable|NonPrivateTexel %workgroup
+)"),
+                  R"(
+$B1: {  # root
+  %1:ptr<handle, spirv.image<f32, 2d, not_depth, non_arrayed, single_sampled, rw_op_compatible, rgba32float, read_write>, read> = var @binding_point(0, 0)
+}
+
+%main = @compute @workgroup_size(1u, 1u, 1u) func():void {
+  $B2: {
+    %3:spirv.image<f32, 2d, not_depth, non_arrayed, single_sampled, rw_op_compatible, rgba32float, read_write> = load %1
+    %4:void = spirv.image_write %3, vec2<i32>(0i), vec4<f32>(0.0f), 1280u, 2u
+    ret
+  }
+}
+)",
+                  SPV_ENV_VULKAN_1_1);
+}
+
+// Operands with no id, such as VolatileTexel, only change the mask.
+TEST_F(SpirvParserTest, ImageWrite_VolatileTexel) {
+    EXPECT_IR_SPV(MemoryModelImageModule(R"(
+               OpImageWrite %i %coord %vec4f_0 VolatileTexel
+)"),
+                  R"(
+$B1: {  # root
+  %1:ptr<handle, spirv.image<f32, 2d, not_depth, non_arrayed, single_sampled, rw_op_compatible, rgba32float, read_write>, read> = var @binding_point(0, 0)
+}
+
+%main = @compute @workgroup_size(1u, 1u, 1u) func():void {
+  $B2: {
+    %3:spirv.image<f32, 2d, not_depth, non_arrayed, single_sampled, rw_op_compatible, rgba32float, read_write> = load %1
+    %4:void = spirv.image_write %3, vec2<i32>(0i), vec4<f32>(0.0f), 2048u
+    ret
+  }
+}
+)",
+                  SPV_ENV_VULKAN_1_1);
+}
+
+// OpSampledImage normalizes the result's image type to the input image's type when their Depth
+// operands differ, and OpImage uses that same image type:
+// https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html#OpSampledImage
+TEST_F(SpirvParserTest, SampledImage_DepthMismatch) {
+    EXPECT_IR(R"(
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main"
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %tex DescriptorSet 0
+               OpDecorate %tex Binding 0
+               OpDecorate %sam DescriptorSet 0
+               OpDecorate %sam Binding 1
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %float = OpTypeFloat 32
+         %v3 = OpTypeVector %float 3
+      %image = OpTypeImage %float 2D 0 1 0 1 Unknown
+      %depth = OpTypeImage %float 2D 1 1 0 1 Unknown
+    %sampled = OpTypeSampledImage %depth
+    %samtype = OpTypeSampler
+   %ptrimage = OpTypePointer UniformConstant %image
+     %ptrsam = OpTypePointer UniformConstant %samtype
+        %tex = OpVariable %ptrimage UniformConstant
+        %sam = OpVariable %ptrsam UniformConstant
+       %zero = OpConstant %float 0
+       %half = OpConstant %float 0.5
+      %coord = OpConstantComposite %v3 %half %half %zero
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %im = OpLoad %image %tex
+         %sa = OpLoad %samtype %sam
+         %si = OpSampledImage %sampled %im %sa
+        %val = OpImageSampleDrefExplicitLod %float %si %coord %half Lod %zero
+         %ex = OpImage %depth %si
+               OpReturn
+               OpFunctionEnd
+)",
+              R"(
+$B1: {  # root
+  %1:ptr<handle, spirv.image<f32, 2d, not_depth, arrayed, single_sampled, sampling_compatible, undefined, read_write>, read> = var @binding_point(0, 0)
+  %2:ptr<handle, sampler, read> = var @binding_point(0, 1)
+}
+
+%main = @fragment func():void {
+  $B2: {
+    %4:spirv.image<f32, 2d, not_depth, arrayed, single_sampled, sampling_compatible, undefined, read_write> = load %1
+    %5:sampler = load %2
+    %6:spirv.sampled_image<spirv.image<f32, 2d, not_depth, arrayed, single_sampled, sampling_compatible, undefined, read_write>> = spirv.op_sampled_image<spirv.image<f32, 2d, not_depth, arrayed, single_sampled, sampling_compatible, undefined, read_write>> %4, %5
+    %7:f32 = spirv.image_sample_dref_explicit_lod %6, vec3<f32>(0.5f, 0.5f, 0.0f), 0.5f, 2u, 0.0f
+    %8:spirv.image<f32, 2d, not_depth, arrayed, single_sampled, sampling_compatible, undefined, read_write> = spirv.op_image<spirv.image<f32, 2d, not_depth, arrayed, single_sampled, sampling_compatible, undefined, read_write>> %6
+    ret
+  }
+}
+)");
+}
+
 }  // namespace
 }  // namespace tint::spirv::reader

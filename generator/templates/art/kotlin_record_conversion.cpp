@@ -44,19 +44,14 @@
 {% endmacro %}
 
 {% macro define_kotlin_to_struct_conversion(function_name, kotlin_name, struct_name, members, is_structure_converter=False, unwrap_objects=False) %}
-    inline void {{function_name}}(JNIContext* c, const {{kotlin_name}}& inStruct, {{struct_name}}* outStruct) {
-        {% set ns = namespace(needs_env=false, needs_classes=false) %}
+    //* `c` is nullptr when no member needs a JNIContext (see member_needs_context).
+    inline void {{function_name}}(JNIContext* c, JNIEnv* env, const {{kotlin_name}}& inStruct, {{struct_name}}* outStruct) {
+        {% set ns = namespace(needs_classes=false) %}
         {% for member in kotlin_record_members(members) if not member.kotlin_only %}
             {% if member.type.category == 'object' and ((member.length and member.length != 'constant') or (not member.length and not unwrap_objects)) %}
                 {% set ns.needs_classes = true %}
-                {% set ns.needs_env = true %}
-            {% elif member.type.category in ['callback function', 'structure'] or (member.length and member.constant_length != 1) %}
-                {% set ns.needs_env = true %}
             {% endif %}
         {% endfor %}
-        {% if ns.needs_env %}
-            JNIEnv* env = c->env;
-        {% endif %}
         {% if ns.needs_classes %}
             JNIClasses* classes = JNIClasses::getInstance(env);
         {% endif %}
@@ -214,14 +209,14 @@
                         auto newUserDataShared = std::make_shared<UserData>();
                         newUserDataShared->callback = env->NewGlobalRef(inStruct.{{member.name.camelCase()}});
                         newUserDataShared->executor = env->NewGlobalRef(inStruct.{{as_varName(member.name)}}Executor);
-                        newUserDataShared->jvm = c->jvm;
+                        newUserDataShared->jvm = JNIContext::GetJavaVM(env);
                         c->recurringCallbacks.push_back(newUserDataShared);
                         callbackInfo.{{ userdata }} = newUserDataShared.get();
                         {% else %}
                         UserData* newUserData = new UserData();
                         newUserData->callback = env->NewGlobalRef(inStruct.{{member.name.camelCase()}});
                         newUserData->executor = env->NewGlobalRef(inStruct.{{as_varName(member.name)}}Executor);
-                        newUserData->jvm = c->jvm;
+                        newUserData->jvm = JNIContext::GetJavaVM(env);
                         {% if member.type.name.get() == 'request device callback' %}
                         newUserData->recurringCallbacks = std::move(c->recurringCallbacks);
                         {% endif %}
@@ -256,6 +251,9 @@
                         if (in != nullptr) {
                             auto converted = c->Alloc<{{as_cType(member.type.name)}}>();
                             ToNative(c, env, in, converted);
+                            if (env->ExceptionCheck()) {
+                                return;
+                            }
                             out = converted;
                         }
                     {% elif member.type.name.get() == 'void' %}
@@ -267,47 +265,105 @@
                     {% if member.length != 'constant' %}
                         auto& outLength = outStruct->{{member.length.name.camelCase()}};
                         //* Convert container, including the length field.
-                        {% if member.type.name.get() == 'uint32_t' or member.type.category in ['bitmask', 'enum'] %}
-                            out = reinterpret_cast<const {{ as_cType(member.type.name) }}*>(c->GetIntArrayElements(in));
-                            outLength = env->GetArrayLength(in);
-                        {% elif member.type.name.get() == 'void' %}
-                            out = env->GetDirectBufferAddress(in);
-                            outLength = env->GetDirectBufferCapacity(in);
-                        {% elif member.type.name.get() == 'char' %}
-                            outLength = env->GetArrayLength(in);
-                            auto array = c->AllocArray<const char*>(outLength);
-                            for (int idx = 0; idx != outLength; idx++) {
-                                jstring element = static_cast<jstring>(env->GetObjectArrayElement(in, idx));
-                                array[idx] = c->GetStringUTFChars(element);
+                        //* *outStruct = {} already zero-initializes (out, outLength) to
+                        //* (nullptr, 0), so empty containers skip JNI allocation on hot paths
+                        //* such as setBindGroup dynamicOffsets. Empty SPIR-V code is invalid
+                        //* regardless of pointer value (ShaderModuleBase copies the span into an
+                        //* empty std::vector whose data() is nullptr).
+                        {% if member.type.name.get() in ['int', 'int32_t', 'uint32_t'] or member.type.category == 'enum' %}
+                            static_assert(sizeof({{ as_cType(member.type.name) }}) == sizeof(jint));
+                            jsize length = in ? env->GetArrayLength(in) : 0;
+                            if (length > 0) {
+                                auto* array = c->AllocArray<{{ as_cType(member.type.name) }}>(length, /*zeroInit=*/false);
+                                if (!array) {
+                                    return;
+                                }
+                                env->GetIntArrayRegion(in, 0, length, reinterpret_cast<jint*>(array));
+                                {% if member.type.category == 'enum' %}
+                                    //* Clamp negative jint elements to *_Force32 without loading them
+                                    //* as an unscoped C WGPU enum first (avoids -fsanitize=enum UB).
+                                    for (jsize i = 0; i < length; ++i) {
+                                        jint value;
+                                        std::memcpy(&value, &array[i], sizeof(value));
+                                        if (value < 0) {
+                                            array[i] = {{as_cEnum(member.type.name, Name("force32"))}};
+                                        }
+                                    }
+                                {% endif %}
+                                out = array;
+                                outLength = length;
                             }
-                            out = array;
+                        {% elif member.type.name.get() == 'void' %}
+                            void* address = in ? env->GetDirectBufferAddress(in) : nullptr;
+                            jlong capacity = in ? env->GetDirectBufferCapacity(in) : 0;
+                            // GetDirectBufferCapacity returns -1 for a non-direct buffer on API 31+.
+                            // On API 24-30 it returns the buffer size while GetDirectBufferAddress
+                            // returns nullptr. Checking both rejects non-direct buffers on every API
+                            // level and still accepts 0-byte direct buffers.
+                            if (capacity < 0 || (capacity > 0 && !address)) {
+                                env->ThrowNew(JNIClasses::getInstance(env)->javaIllegalArgumentException,
+                                              "Direct ByteBuffer required");
+                                return;
+                            }
+                            if (capacity > 0) {
+                                out = address;
+                                outLength = static_cast<size_t>(capacity);
+                            }
+                        {% elif member.type.name.get() == 'char' %}
+                            jsize length = in ? env->GetArrayLength(in) : 0;
+                            if (length > 0) {
+                                auto array = c->AllocArray<const char*>(length);
+                                if (!array) {
+                                    return;
+                                }
+                                for (int idx = 0; idx != length; idx++) {
+                                    jstring element = static_cast<jstring>(env->GetObjectArrayElement(in, idx));
+                                    array[idx] = c->GetStringUTFChars(element);
+                                }
+                                out = array;
+                                outLength = length;
+                            }
                         {% else %}
                             //* These container types are represented in Kotlin as arrays of objects.
-                            outLength = env->GetArrayLength(in);
-                            auto array = c->AllocArray<{{ as_cType(member.type.name) }}>(outLength);
-                            out = array;
+                            jsize length = in ? env->GetArrayLength(in) : 0;
+                            if (length > 0) {
+                                auto array = c->AllocArray<{{ as_cType(member.type.name) }}>(length);
+                                if (!array) {
+                                    return;
+                                }
+                                out = array;
+                                outLength = length;
 
-                            {% if member.type.category == 'object' %}
-                                jclass memberClass = classes->{{ member.type.name.camelCase() }};
-                                jmethodID getHandle = env->GetMethodID(memberClass, "getHandle", "()J");
-                                for (int idx = 0; idx != outLength; idx++) {
-                                    jobject element = env->GetObjectArrayElement(in, idx);
-                                    array[idx] = reinterpret_cast<{{ as_cType(member.type.name) }}>(
-                                            env->CallLongMethod(element, getHandle));
-                                }
-                            {% elif member.type.category == 'structure' %}
-                                for (int idx = 0; idx != outLength; idx++) {
-                                    ToNative(c, env, env->GetObjectArrayElement(in, idx), &array[idx]);
-                                }
-                            {% else %}
-                                {{ unreachable_code() }}
-                            {% endif %}
+                                {% if member.type.category == 'object' %}
+                                    jfieldID handleField = classes->{{ member.type.name.camelCase() }}Handle;
+                                    for (int idx = 0; idx != length; idx++) {
+                                        jobject element = env->GetObjectArrayElement(in, idx);
+                                        array[idx] = element ? reinterpret_cast<{{ as_cType(member.type.name) }}>(
+                                                env->GetLongField(element, handleField)) : nullptr;
+                                        env->DeleteLocalRef(element);
+                                    }
+                                {% elif member.type.category == 'structure' %}
+                                    for (int idx = 0; idx != length; idx++) {
+                                        jobject element = env->GetObjectArrayElement(in, idx);
+                                        ToNative(c, env, element, &array[idx]);
+                                        env->DeleteLocalRef(element);
+                                        if (env->ExceptionCheck()) {
+                                            return;
+                                        }
+                                    }
+                                {% else %}
+                                    {{ unreachable_code() }}
+                                {% endif %}
+                            }
                         {% endif %}
                     {% else %}
                         {% if member.type.name.get() == 'float' %}
                             jsize arrayLength = env->GetArrayLength(static_cast<jarray>(in));
                             if (arrayLength == {{ member.constant_length }}) {
-                                auto array = c->AllocArray<float>({{ member.constant_length }});
+                                auto array = c->AllocArray<float>({{ member.constant_length }}, /*zeroInit=*/false);
+                                if (!array) {
+                                    return;
+                                }
                                 env->GetFloatArrayRegion(static_cast<jfloatArray>(in), 0, {{ member.constant_length }}, array);
                                 out = array;
                             } else {
@@ -327,10 +383,8 @@
                         out = reinterpret_cast<{{as_cType(member.type.name)}}>(in);
                     {% else %}
                         if (in != nullptr) {
-                            jclass memberClass = classes->{{ member.type.name.camelCase() }};
-                            jmethodID getHandle = env->GetMethodID(memberClass, "getHandle", "()J");
                             out = reinterpret_cast<{{as_cType(member.type.name)}}>(
-                                    env->CallLongMethod(in, getHandle));
+                                    env->GetLongField(in, classes->{{ member.type.name.camelCase() }}Handle));
                         } else {
                             out = nullptr;
                         }
@@ -340,12 +394,21 @@
                 {% elif member.type.category == 'structure' %}
                     //* Mandatory structure.
                     ToNative(c, env, in, &out);
+                    if (env->ExceptionCheck()) {
+                        return;
+                    }
                 {% elif member.name.get() == "window" and member.type.name.get() == "void *" %}
                     //* HACK: Hardcode that ANativeWindow is a jlong instead of an actual pointer. Instead
                     //* of this, we should have manually written method that directly creates the
                     //* wgpu::Surface from the Java Surface.
                     out = reinterpret_cast<{{as_cType(member.type.name)}}>(static_cast<uintptr_t>(in));
-                {% elif member.type.category in ["native", "enum", "bitmask"] %}
+                {% elif member.type.category == "enum" %}
+                    //* C WGPU enums are unscoped with values in [0, 0x7FFFFFFF]. Negative jint
+                    //* values are UB under -fsanitize=enum, so map them to *_Force32 (0x7FFFFFFF),
+                    //* which is in range and never a valid enumerator.
+                    out = in < 0 ? {{as_cEnum(member.type.name, Name("force32"))}}
+                                 : static_cast<{{as_cType(member.type.name)}}>(in);
+                {% elif member.type.category in ["native", "bitmask"] %}
                     out = static_cast<{{as_cType(member.type.name)}}>(in);
                 {% elif member.type.category != 'kotlin type' %}
                     {{ unreachable_code() }}

@@ -348,6 +348,13 @@ ResultOrUnknownError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpi
     req.tintOptions.extensions.use_subgroup_uniform_control_flow =
         GetDevice()->IsToggleEnabled(Toggle::UseSpirvSubgroupUniformControlFlow);
 
+    req.tintOptions.extensions.use_float_controls2 =
+        GetDevice()->IsToggleEnabled(Toggle::SpirvFloatControls2);
+    req.tintOptions.extensions.use_float_controls_32bit =
+        GetDevice()->IsToggleEnabled(Toggle::SpirvFloatControls32bit);
+    req.tintOptions.extensions.use_float_controls_16bit =
+        GetDevice()->IsToggleEnabled(Toggle::SpirvFloatControls16bit);
+
     req.tintOptions.workarounds.texture_sample_compare_depth_cube_array =
         GetDevice()->IsToggleEnabled(Toggle::VulkanSampleCompareDepthCubeArrayWorkaround);
     req.tintOptions.workarounds.texture_sample_compare_2d_polyfill =
@@ -358,6 +365,10 @@ ResultOrUnknownError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpi
         GetDevice()->IsToggleEnabled(Toggle::VulkanPolyfillSwitchWithIf);
     req.tintOptions.workarounds.scalarize_max_min_clamp =
         GetDevice()->IsToggleEnabled(Toggle::ScalarizeMaxMinClamp);
+    req.tintOptions.workarounds.scalarize_clip_distances =
+        GetDevice()->IsToggleEnabled(Toggle::VulkanScalarizeClipDistances);
+    req.tintOptions.workarounds.guard_sample_rate_fragment_shaders =
+        GetDevice()->IsToggleEnabled(Toggle::VulkanGuardSampleRateFragmentShaders);
 
     req.tintOptions.workarounds.polyfill_saturate_as_min_max_f16 =
         GetDevice()->IsToggleEnabled(Toggle::SaturateAsMinMaxF16);
@@ -374,8 +385,12 @@ ResultOrUnknownError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpi
         GetDevice()->IsToggleEnabled(Toggle::VulkanReplaceWorkgroupAtomicStoreWithExchange);
     req.tintOptions.workarounds.replace_unsigned_compare_zero =
         GetDevice()->IsToggleEnabled(Toggle::VulkanReplaceUnsignedCompareZero);
+    req.tintOptions.workarounds.polyfill_bool_vec_dynamic_load =
+        GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
     req.tintOptions.workarounds.polyfill_bool_vec_dynamic_store =
         GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicStore);
+    req.tintOptions.workarounds.polyfill_nested_aggregate_construct =
+        GetDevice()->IsToggleEnabled(Toggle::VulkanPolyfillNestedAggregateConstruct);
 
     // Pass matrices to user functions by pointer on Qualcomm devices to workaround a known bug.
     // See crbug.com/tint/2045.
