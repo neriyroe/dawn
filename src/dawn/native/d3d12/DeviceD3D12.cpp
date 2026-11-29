@@ -419,7 +419,7 @@ void Device::ReferenceUntilUnused(ComPtr<IUnknown> object) {
     mUsedComObjectRefs->Enqueue(std::move(object), GetQueue()->GetPendingCommandSerial());
 }
 
-bool Device::ReduceMemoryUsageImpl() {
+ResultOrError<bool> Device::ReduceMemoryUsageImpl() {
     Queue* queue = ToBackend(GetQueue());
     (*mResourceAllocatorManager)->ReduceMemoryUsage(queue->GetCompletedCommandSerial());
 
@@ -440,9 +440,7 @@ bool Device::ReduceMemoryUsageImpl() {
     if (serial > queue->GetLastSubmittedCommandSerial()) {
         queue->GetPendingCommandContext();
     }
-    if (ConsumedError(TickImpl())) {
-        return false;
-    }
+    DAWN_TRY(TickImpl());
     DAWN_ASSERT(serial <= queue->GetLastSubmittedCommandSerial());
     return lastDeletion() != kBeginningOfGPUTime;
 }

@@ -242,7 +242,7 @@ class Device final : public d3d::Device {
         UnpackedPtr<SharedFenceDescriptor> unpacked) override;
 
     void DestroyImpl(DestroyReason reason) override;
-    bool ReduceMemoryUsageImpl() override;
+    ResultOrError<bool> ReduceMemoryUsageImpl() override;
 
     MaybeError CheckDebugLayerAndGenerateErrors();
     void AppendDebugLayerMessages(ErrorData* error) override;
