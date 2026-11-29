@@ -551,6 +551,10 @@ void ResetUsedQuerySetsOnRenderPass(Device* device,
         });
 }
 
+// A pass's first stamp waits for the work before it, as D3D12's does; a top-of-pipe stamp lands while
+// the previous pass still runs, and the pass then reads as long as the overlap.
+constexpr VkPipelineStageFlagBits kPassBeginTimestampStage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+
 void RecordWriteTimestampCmd(CommandRecordingContext* recordingContext,
                              Device* device,
                              QuerySetBase* querySet,
@@ -1577,7 +1581,7 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* recordingCo
         RecordWriteTimestampCmd(recordingContext, device,
                                 computePassCmd->timestampWrites.querySet.Get(),
                                 computePassCmd->timestampWrites.beginningOfPassWriteIndex, false,
-                                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+                                kPassBeginTimestampStage);
     }
 
     VkCommandBuffer commands = recordingContext->commandBuffer;
@@ -1762,7 +1766,7 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* recordingCon
         RecordWriteTimestampCmd(recordingContext, device,
                                 renderPassCmd->timestampWrites.querySet.Get(),
                                 renderPassCmd->timestampWrites.beginningOfPassWriteIndex, true,
-                                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+                                kPassBeginTimestampStage);
     }
 
     DAWN_TRY(RecordBeginRenderPass(recordingContext, device, renderPassCmd));
