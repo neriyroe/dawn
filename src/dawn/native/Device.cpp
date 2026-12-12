@@ -2041,7 +2041,8 @@ ResultOrUnknownError<Ref<BindGroupLayoutBase>> DeviceBase::CreateBindGroupLayout
 }
 
 ResultOrUnknownError<Ref<BufferBase>> DeviceBase::CreateBuffer(
-    const BufferDescriptor* rawDescriptor) {
+    const BufferDescriptor* rawDescriptor,
+    Span<const std::byte> initialData) {
     DAWN_TRY(ValidateIsAlive());
 
     UnpackedPtr<BufferDescriptor> descriptor;
@@ -2056,7 +2057,7 @@ ResultOrUnknownError<Ref<BufferBase>> DeviceBase::CreateBuffer(
     DAWN_TRY_ASSIGN(buffer, CreateBufferImpl(descriptor));
 
     if (descriptor->mappedAtCreation) {
-        DAWN_TRY(buffer->MapAtCreation());
+        DAWN_TRY(buffer->MapAtCreation(initialData));
     }
 
     return std::move(buffer);

@@ -226,7 +226,8 @@ class DeviceBase : public ErrorSink,
     ResultOrUnknownError<Ref<BindGroupLayoutBase>> CreateBindGroupLayout(
         const BindGroupLayoutDescriptor* descriptor,
         bool allowInternalBinding = false);
-    ResultOrUnknownError<Ref<BufferBase>> CreateBuffer(const BufferDescriptor* rawDescriptor);
+    ResultOrUnknownError<Ref<BufferBase>> CreateBuffer(const BufferDescriptor* rawDescriptor,
+                                                      Span<const std::byte> initialData = {});
     ResultOrValError<Ref<CommandEncoder>> CreateCommandEncoder(
         const CommandEncoderDescriptor* descriptor = nullptr);
     ResultOrUnknownError<Ref<ComputePipelineBase>> CreateComputePipeline(

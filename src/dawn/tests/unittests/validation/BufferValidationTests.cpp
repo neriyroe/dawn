@@ -25,10 +25,13 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <array>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <vector>
 
+#include "dawn/native/DawnNative.h"
 #include "gmock/gmock.h"
 #include "src/dawn/tests/MockCallback.h"
 #include "src/dawn/tests/unittests/validation/ValidationTest.h"
@@ -671,6 +674,41 @@ TEST_P(BufferMappingValidationTest, DestroyDeviceAfterMapping) {
 // Test the success case for mappedAtCreation
 TEST_F(BufferValidationTest, MappedAtCreationSuccess) {
     BufferMappedAtCreation(4, wgpu::BufferUsage::MapWrite);
+}
+
+TEST_F(BufferValidationTest, NativeUploadInitializesWholePayload) {
+    DAWN_SKIP_TEST_IF(UsesWire());
+    std::array<uint8_t, 260> bytes;
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        bytes[i] = static_cast<uint8_t>(i + 1);
+    }
+    const auto expected = bytes;
+    const size_t clears = native::GetLazyClearCountForTesting(device.Get());
+    auto buffer = wgpu::Buffer::Acquire(native::CreateUploadBuffer(device.Get(), bytes));
+    ASSERT_TRUE(buffer);
+    EXPECT_EQ(buffer.GetUsage(), wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::MapWrite);
+    EXPECT_EQ(buffer.GetSize(), expected.size());
+    EXPECT_EQ(buffer.GetMapState(), wgpu::BufferMapState::Unmapped);
+    // The validation backend has no physical padding to initialize.
+    EXPECT_EQ(native::GetLazyClearCountForTesting(device.Get()), clears);
+
+    bytes.fill(0);
+    MockMapAsyncCallback mockCb;
+    EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).Times(1);
+    buffer.MapAsync(wgpu::MapMode::Write, 0, bytes.size(), wgpu::CallbackMode::AllowProcessEvents,
+                    mockCb.Callback());
+    WaitForAllOperations();
+    const void* mapped = buffer.GetConstMappedRange();
+    ASSERT_NE(mapped, nullptr);
+    EXPECT_EQ(std::memcmp(mapped, expected.data(), expected.size()), 0);
+    buffer.Unmap();
+}
+
+TEST_F(BufferValidationTest, NativeUploadRejectsInvalidSizes) {
+    DAWN_SKIP_TEST_IF(UsesWire());
+    const std::array<uint8_t, 3> bytes = {};
+    EXPECT_EQ(native::CreateUploadBuffer(device.Get(), {}), nullptr);
+    EXPECT_EQ(native::CreateUploadBuffer(device.Get(), bytes), nullptr);
 }
 
 // Test the success case for mappedAtCreation for a non-mappable usage

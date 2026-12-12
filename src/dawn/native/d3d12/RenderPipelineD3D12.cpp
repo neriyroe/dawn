@@ -84,6 +84,8 @@ struct MeshPipelineStream {
     StreamSubobject<DXGI_SAMPLE_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC> sampleDesc;
     StreamSubobject<UINT, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK> nodeMask;
     StreamSubobject<D3D12_PIPELINE_STATE_FLAGS, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS> flags;
+    StreamSubobject<D3D12_CACHED_PIPELINE_STATE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO>
+        cachedPSO;
 
     MeshPipelineStream(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,
                        const D3D12_SHADER_BYTECODE& task,
@@ -101,7 +103,8 @@ struct MeshPipelineStream {
           depthStencilFormat(desc.DSVFormat),
           sampleDesc(desc.SampleDesc),
           nodeMask(desc.NodeMask),
-          flags(desc.Flags) {}
+          flags(desc.Flags),
+          cachedPSO(desc.CachedPSO) {}
 
     static D3D12_RT_FORMAT_ARRAY RenderTargetFormats(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc) {
         D3D12_RT_FORMAT_ARRAY formats = {};
@@ -540,6 +543,11 @@ MaybeUnknownError RenderPipeline::InitializeImpl() {
     mD3d12PrimitiveTopology = D3D12PrimitiveTopology(GetPrimitiveTopology());
 
     StreamIn(&mCacheKey, descriptorD3D12, *mPipelineLayoutHandle->GetRootSignatureBlob());
+    const bool mesh = IsMeshPipeline();
+    if (mesh) {
+        // The graphics descriptor only contains the pixel stage of a mesh pipeline.
+        StreamIn(&mCacheKey, taskBytecode, meshBytecode);
+    }
 
     // Try to see if we have anything in the blob cache.
     Blob blob = device->LoadCachedBlob(GetCacheKey());
@@ -554,29 +562,26 @@ MaybeUnknownError RenderPipeline::InitializeImpl() {
     // condition on whether it fails appropriately.
     auto* d3d12Device = device->GetD3D12Device();
     platform::metrics::DawnHistogramTimer cacheTimer(device->GetPlatform());
-    if (IsMeshPipeline()) {
-        // The same raster, blend and target state as a stream of subobjects, with MS/AS in place
-        // of VS and the input layout; the blob cache is not consulted for these.
+    DAWN_INVALID_IF(mesh && device->GetD3D12Device2() == nullptr,
+                    "Mesh pipelines need ID3D12Device2.");
+    auto create = [&]() -> HRESULT {
+        if (!mesh) {
+            return d3d12Device->CreateGraphicsPipelineState(&descriptorD3D12,
+                                                            IID_PPV_ARGS(&mPipelineState));
+        }
         MeshPipelineStream stream(descriptorD3D12, taskBytecode, meshBytecode);
         D3D12_PIPELINE_STATE_STREAM_DESC streamDesc = {sizeof(stream), &stream};
-        DAWN_INVALID_IF(device->GetD3D12Device2() == nullptr,
-                        "Mesh pipelines need ID3D12Device2.");
-        DAWN_TRY(CheckHRESULT(device->GetD3D12Device2()->CreatePipelineState(
-                                  &streamDesc, IID_PPV_ARGS(&mPipelineState)),
-                              "D3D12 create mesh pipeline state"));
-        SetLabelImpl();
-        return {};
-    }
-    HRESULT result =
-        d3d12Device->CreateGraphicsPipelineState(&descriptorD3D12, IID_PPV_ARGS(&mPipelineState));
-    if (cacheHit && result == D3D12_ERROR_DRIVER_VERSION_MISMATCH) {
-        // See dawn:1878 where it is possible for the PSO creation to fail with this error.
+        return device->GetD3D12Device2()->CreatePipelineState(&streamDesc,
+                                                             IID_PPV_ARGS(&mPipelineState));
+    };
+    HRESULT result = create();
+    // A cached PSO can become incompatible with the adapter or driver.
+    if (cacheHit && (result == D3D12_ERROR_DRIVER_VERSION_MISMATCH ||
+                     result == D3D12_ERROR_ADAPTER_NOT_FOUND || result == E_INVALIDARG)) {
         cacheHit = false;
-        descriptorD3D12.CachedPSO.pCachedBlob = nullptr;
-        descriptorD3D12.CachedPSO.CachedBlobSizeInBytes = 0;
+        descriptorD3D12.CachedPSO = {};
         cacheTimer.Reset();
-        result = d3d12Device->CreateGraphicsPipelineState(&descriptorD3D12,
-                                                          IID_PPV_ARGS(&mPipelineState));
+        result = create();
     }
     DAWN_TRY(CheckHRESULT(result, "D3D12 create graphics pipeline state"));
 

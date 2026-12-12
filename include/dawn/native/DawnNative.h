@@ -30,6 +30,7 @@
 
 #include <webgpu/webgpu_cpp.h>
 
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -257,6 +258,10 @@ DAWN_NATIVE_EXPORT WGPUProc GetStableProcAddress(WGPUStringView procName);
 DAWN_NATIVE_EXPORT std::vector<std::string_view> GetStableProcMapNamesForTesting();
 
 DAWN_NATIVE_EXPORT bool DeviceTick(WGPUDevice device);
+
+#define DAWN_NATIVE_HAS_UPLOAD_BUFFER 1
+// Copies the entire payload before returning an unmapped native MapWrite | CopySrc buffer.
+DAWN_NATIVE_EXPORT WGPUBuffer CreateUploadBuffer(WGPUDevice device, std::span<const uint8_t> data);
 
 DAWN_NATIVE_EXPORT bool InstanceProcessEvents(WGPUInstance instance);
 

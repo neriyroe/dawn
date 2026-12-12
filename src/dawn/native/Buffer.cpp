@@ -675,7 +675,8 @@ bool BufferBase::TryMapAtCreation(bool fakeOOMAtNativeMap) {
     return true;
 }
 
-MaybeError BufferBase::MapAtCreation() {
+MaybeError BufferBase::MapAtCreation(Span<const std::byte> initialData) {
+    DAWN_CHECK(initialData.empty() || initialData.size() == GetSize());
     bool usingStagingBuffer = false;
     DAWN_TRY_ASSIGN(usingStagingBuffer, MapAtCreationInternal());
 
@@ -690,17 +691,22 @@ MaybeError BufferBase::MapAtCreation() {
     if (mSharedResourceMemoryContents != nullptr) {
         return {};
     }
+    // A native upload initializes all logical bytes. Backend padding keeps its normal clear.
+    auto remaining = GetFullMappedAllocatedRange();
+    if (!initialData.empty()) {
+        remaining.TakeFirst(initialData.size()).CopyFrom(initialData);
+    }
     if (device->IsToggleEnabled(Toggle::LazyClearResourceOnFirstUse) &&
         !device->IsToggleEnabled(Toggle::DisableLazyClearForMappedAtCreationBuffer)) {
         // The staging buffer is created with `MappedAtCreation == true` and the main buffer will
         // actually get initialized when the staging data is copied in. (But we mark the main buffer
         // as initialized now.)
-        if (!usingStagingBuffer) {
-            GetFullMappedAllocatedRange().FillBytes(std::byte{0});
+        if (!usingStagingBuffer && !remaining.empty()) {
+            remaining.FillBytes(std::byte{0});
             device->IncrementLazyClearCountForTesting();
         }
     } else if (device->IsToggleEnabled(Toggle::NonzeroClearResourcesOnCreationForTesting)) {
-        GetFullMappedAllocatedRange().FillBytes(std::byte{1});
+        remaining.FillBytes(std::byte{1});
     }
     // Mark the buffer as initialized since we don't want to later clear it using the GPU since that
     // would overwrite what the client wrote using the CPU.

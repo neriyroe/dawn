@@ -258,6 +258,29 @@ DAWN_NATIVE_EXPORT bool DeviceTick(WGPUDevice device) {
     return FromAPI(device)->APITick();
 }
 
+WGPUBuffer CreateUploadBuffer(WGPUDevice device, std::span<const uint8_t> data) {
+    if (!device || data.empty() || data.size() % 4 != 0) {
+        return nullptr;
+    }
+
+    BufferDescriptor descriptor;
+    descriptor.label = "texture upload";
+    descriptor.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc;
+    descriptor.size = data.size();
+    descriptor.mappedAtCreation = true;
+    Ref<BufferBase> buffer;
+    {
+        DeviceBase* native = FromAPI(device);
+        auto guard = native->GetGuard();
+        if (native->ConsumedError(native->CreateBuffer(&descriptor, std::as_bytes(data)), &buffer,
+                                  InternalErrorType::OutOfMemory, "creating native upload buffer")) {
+            return nullptr;
+        }
+    }
+    buffer->APIUnmap();
+    return ToAPI(ReturnToAPI(std::move(buffer)));
+}
+
 DAWN_NATIVE_EXPORT bool InstanceProcessEvents(WGPUInstance instance) {
     return FromAPI(instance)->ProcessEvents();
 }

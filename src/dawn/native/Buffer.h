@@ -133,7 +133,7 @@ class BufferBase : public SharedResource, public WeakRefSupport<BufferBase> {
     wgpu::BufferUsage GetInternalUsage() const;
     wgpu::BufferUsage GetUsage() const;
 
-    MaybeError MapAtCreation();
+    MaybeError MapAtCreation(Span<const std::byte> initialData = {});
     // Attempts to map at creation; on OOM logs and returns false so callers can return nullptr.
     bool TryMapAtCreation(bool fakeOOMAtNativeMap);
 
