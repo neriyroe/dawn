@@ -27,15 +27,35 @@
 
 #include "src/dawn/native/metal/MeshPipelineMTL.h"
 
-#include "src/dawn/common/ityp_bitset.h"
+#include <set>
+
 #include "src/dawn/native/metal/BindGroupMTL.h"
 #include "src/dawn/native/metal/BufferMTL.h"
 #include "src/dawn/native/metal/DeviceMTL.h"
 #include "src/dawn/native/metal/PipelineLayoutMTL.h"
 #include "src/dawn/native/metal/RenderPipelineMTL.h"
 #include "src/dawn/native/metal/ShaderModuleMTL.h"
+#include "src/dawn/native/metal/SamplerMTL.h"
+#include "src/dawn/native/metal/TextureMTL.h"
 
 namespace dawn::native::metal {
+namespace {
+
+// Each Metal stage has separate index spaces for its buffers, textures and samplers.
+uint32_t ResourceSlotLimit(BindingInfoType type) {
+    switch (type) {
+        case BindingInfoType::Buffer:
+            return uint32_t{kMetalBufferTableSize};
+        case BindingInfoType::Sampler:
+            return kMaxSamplersPerShaderStage;
+        case BindingInfoType::Texture:
+            return kMaxSampledTexturesPerShaderStage;
+        default:
+            return 0;
+    }
+}
+
+}  // namespace
 
 ResultOrUnknownError<NSPRef<id<MTLRenderPipelineState>>> MeshPipeline::Initialize(
     RenderPipeline* pipeline,
@@ -84,23 +104,24 @@ ResultOrUnknownError<NSPRef<id<MTLRenderPipelineState>>> MeshPipeline::Initializ
                 descriptor.Get().maxTotalThreadsPerMeshThreadgroup = threads;
             }
 
-            ityp::bitset<MetalBufferIndex, size_t{kMetalBufferTableSize}> occupied;
+            std::set<std::pair<BindingInfoType, uint32_t>> occupied;
             for (const auto& binding : module->GetNativeBindings()) {
                 if (binding.metalIndex == WGPU_LIMIT_U32_UNDEFINED) {
                     continue;
                 }
-                const MetalBufferIndex metalIndex{binding.metalIndex};
-                DAWN_INVALID_IF(metalIndex >= kMetalBufferTableSize || occupied[metalIndex],
-                                "Native Metal buffer index (%u) is invalid or duplicated.",
-                                binding.metalIndex);
-                occupied.set(metalIndex);
                 const auto group = BindGroupIndex{binding.group};
                 auto* groupLayout = layout->GetBindGroupLayout(group);
                 auto index = groupLayout->AsBindingIndex(
                     groupLayout->GetAPIBindingIndex(BindingNumber{binding.binding}));
-                const auto& info =
-                    std::get<BufferBindingInfo>(groupLayout->GetBindingInfo(index).bindingLayout);
-                mBindings[stage][group].push_back({index, metalIndex, info.hasDynamicOffset});
+                const auto& info = groupLayout->GetBindingInfo(index);
+                const auto type = GetBindingInfoType(info);
+                const auto* buffer = std::get_if<BufferBindingInfo>(&info.bindingLayout);
+                DAWN_INVALID_IF(binding.metalIndex >= ResourceSlotLimit(type) ||
+                                    !occupied.emplace(type, binding.metalIndex).second,
+                                "Native Metal resource index (%u) is invalid or duplicated.",
+                                binding.metalIndex);
+                mBindings[stage][group].push_back(
+                    {index, binding.metalIndex, type, buffer && buffer->hasDynamicOffset});
             }
         }
 
@@ -140,6 +161,26 @@ void MeshPipeline::ApplyBindings(
     if (@available(macOS 26.0, iOS 26.0, tvOS 26.0, *)) {
         for (auto stage : {SingleShaderStage::Task, SingleShaderStage::Mesh}) {
             for (const auto& slot : mBindings[stage][groupIndex]) {
+                if (slot.type == BindingInfoType::Texture) {
+                    id<MTLTexture> texture =
+                        ToBackend(group->GetBindingAsTextureView(slot.binding))->GetMTLTexture();
+                    if (stage == SingleShaderStage::Task) {
+                        [encoder setObjectTexture:texture atIndex:slot.metalIndex];
+                    } else {
+                        [encoder setMeshTexture:texture atIndex:slot.metalIndex];
+                    }
+                    continue;
+                }
+                if (slot.type == BindingInfoType::Sampler) {
+                    id<MTLSamplerState> sampler =
+                        ToBackend(group->GetBindingAsSampler(slot.binding))->GetMTLSamplerState();
+                    if (stage == SingleShaderStage::Task) {
+                        [encoder setObjectSamplerState:sampler atIndex:slot.metalIndex];
+                    } else {
+                        [encoder setMeshSamplerState:sampler atIndex:slot.metalIndex];
+                    }
+                    continue;
+                }
                 const auto& binding = group->GetBindingAsBufferBinding(slot.binding);
                 auto* buffer = ToBackend(binding.buffer);
                 buffer->TrackUsage();

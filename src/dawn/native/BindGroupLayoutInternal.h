@@ -125,6 +125,7 @@ class BindGroupLayoutInternalBase : public ApiObjectBase,
 
     // Getters for bindings
     const BindingInfo& GetBindingInfo(BindingIndex bindingIndex) const;
+    uint32_t GetShaderBindingNumber(BindingIndex index) const;
     const BindingInfo& GetAPIBindingInfo(APIBindingIndex bindingIndex) const;
     const BindingMap& GetBindingMap() const;
     BindingIndex AsBindingIndex(APIBindingIndex index) const;
@@ -226,6 +227,7 @@ class BindGroupLayoutInternalBase : public ApiObjectBase,
 
     // The entries with arbitrary BindingNumber are repacked into a compact BindingIndex range.
     ityp::vector<BindingIndex, BindingInfo> mBindingInfo;
+    bool mUsesNativeStages = false;
 
     // Keep a list of the start indices for each kind of binding. Then (exclusive) end of a range
     // of bindings is the start of the next range. (that's why we use count + 1 entry, to have the

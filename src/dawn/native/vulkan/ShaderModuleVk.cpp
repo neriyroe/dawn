@@ -178,7 +178,7 @@ ResultOrUnknownError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpi
     auto ToSPIRVBindPoint = [&](BindGroupIndex group, BindingIndex index) -> tint::BindingPoint {
         return {
             .group = uint32_t{startOfBindGroups + group},
-            .binding = uint32_t{index},
+            .binding = in.layout->GetBindGroupLayout(group)->GetShaderBindingNumber(index),
         };
     };
 
@@ -214,7 +214,7 @@ ResultOrUnknownError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpi
 
             if (auto it = textureToStaticSampler.find(index); it != textureToStaticSampler.end()) {
                 auto wgslBindingPoint = ToWGSLBindPoint(group, bindingInfo.binding);
-                bindings.texture[wgslBindingPoint].binding = uint32_t{it->second};
+                bindings.texture[wgslBindingPoint].binding = bgl->GetShaderBindingNumber(it->second);
                 staticallyPairedTextureBindingPoints.insert(wgslBindingPoint);
             }
         }

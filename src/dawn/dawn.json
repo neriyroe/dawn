@@ -3024,7 +3024,53 @@
             {"name": "binding", "type": "uint32_t"},
             {"name": "type", "type": "buffer binding type"},
             {"name": "min binding size", "type": "uint64_t", "default": 0},
-            {"name": "metal index", "type": "uint32_t", "default": "limit u32 undefined"}
+            {"name": "metal index", "type": "uint32_t", "default": "limit u32 undefined"},
+            {"name": "sampler type", "type": "sampler binding type", "default": "binding not used"},
+            {"name": "texture sample type", "type": "texture sample type", "default": "binding not used"},
+            {"name": "view dimension", "type": "texture view dimension", "default": "2D"},
+            {"name": "multisampled", "type": "bool", "default": "false"}
+        ]
+    },
+    "dawn native component": {
+        "category": "enum",
+        "tags": ["dawn"],
+        "values": [
+            {"value": 0, "name": "f32"},
+            {"value": 1, "name": "u32"},
+            {"value": 2, "name": "i32"},
+            {"value": 3, "name": "f16"}
+        ]
+    },
+    "dawn native interpolation": {
+        "category": "enum",
+        "tags": ["dawn"],
+        "values": [
+            {"value": 0, "name": "perspective"},
+            {"value": 1, "name": "linear"},
+            {"value": 2, "name": "flat"}
+        ]
+    },
+    "dawn native sampling": {
+        "category": "enum",
+        "tags": ["dawn"],
+        "values": [
+            {"value": 0, "name": "none"},
+            {"value": 1, "name": "center"},
+            {"value": 2, "name": "centroid"},
+            {"value": 3, "name": "sample"},
+            {"value": 4, "name": "first"},
+            {"value": 5, "name": "either"}
+        ]
+    },
+    "dawn native varying": {
+        "category": "structure",
+        "tags": ["dawn"],
+        "members": [
+            {"name": "location", "type": "uint32_t"},
+            {"name": "components", "type": "uint32_t"},
+            {"name": "type", "type": "dawn native component"},
+            {"name": "interpolation", "type": "dawn native interpolation"},
+            {"name": "sampling", "type": "dawn native sampling"}
         ]
     },
     "dawn shader source native": {
@@ -3041,6 +3087,8 @@
             {"name": "spirv", "type": "uint32_t", "annotation": "const*", "length": "spirv size"},
             {"name": "binding count", "type": "size_t", "default": 0},
             {"name": "bindings", "type": "dawn native binding", "annotation": "const*", "length": "binding count"},
+            {"name": "output count", "type": "size_t", "default": 0},
+            {"name": "outputs", "type": "dawn native varying", "annotation": "const*", "length": "output count"},
             {"name": "msl", "type": "string view", "optional": true},
             {"name": "msl entry point", "type": "string view", "optional": true},
             {"name": "workgroup size", "type": "extent 3D"}

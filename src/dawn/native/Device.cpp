@@ -2372,7 +2372,30 @@ ResultOrUnknownError<Ref<ShaderModuleBase>> DeviceBase::CreateShaderModule(
                 DAWN_INVALID_IF(binding.group >= kMaxBindGroups,
                                 "Native shader binding group (%u) exceeds the bind group count.",
                                 binding.group);
-                DAWN_TRY(ValidateBufferBindingType(binding.type));
+                if (binding.samplerType != wgpu::SamplerBindingType::BindingNotUsed) {
+                    DAWN_TRY(ValidateSamplerBindingType(binding.samplerType));
+                    DAWN_INVALID_IF(binding.textureSampleType != wgpu::TextureSampleType::BindingNotUsed,
+                                    "Native binding declares both a sampler and a texture.");
+                } else if (binding.textureSampleType != wgpu::TextureSampleType::BindingNotUsed) {
+                    DAWN_TRY(ValidateTextureSampleType(binding.textureSampleType));
+                    DAWN_TRY(ValidateTextureViewDimension(binding.viewDimension));
+                } else {
+                    DAWN_TRY(ValidateBufferBindingType(binding.type));
+                }
+            }
+            const uint32_t locationLimit = GetLimits().v1.maxInterStageShaderVariables;
+            std::vector<bool> declaredLocations(locationLimit);
+            for (const auto& output : native->outputs) {
+                DAWN_INVALID_IF(native->stage != wgpu::ShaderStage::Mesh ||
+                                    output.location >= locationLimit,
+                                "Invalid native mesh output at location %u.", output.location);
+                DAWN_INVALID_IF(declaredLocations[output.location] ||
+                                    output.components < 1 || output.components > 4,
+                                "Invalid native mesh output at location %u.", output.location);
+                DAWN_TRY(ValidateDawnNativeComponent(output.type));
+                DAWN_TRY(ValidateDawnNativeInterpolation(output.interpolation));
+                DAWN_TRY(ValidateDawnNativeSampling(output.sampling));
+                declaredLocations[output.location] = true;
             }
             break;
         }

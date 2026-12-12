@@ -104,7 +104,7 @@ ResultOrError<VulkanStaticBindings> ComputeVulkanStaticBindings(
         }
 
         VkDescriptorSetLayoutBinding vkBinding{
-            .binding = uint32_t{bindingIndex},
+            .binding = layout->GetShaderBindingNumber(bindingIndex),
             .descriptorType = VulkanDescriptorType(bindingInfo),
             .descriptorCount = uint32_t{bindingInfo.arraySize},
             .stageFlags = VulkanShaderStages(bindingInfo.visibility),

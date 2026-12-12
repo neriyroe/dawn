@@ -895,8 +895,9 @@ MaybeValError ValidateRenderPipelineDescriptor(DeviceBase* device,
         DAWN_INVALID_IF(descriptor->vertex.module != nullptr || !descriptor->vertex.buffers.empty(),
                         "A mesh pipeline has no vertex state.");
         DAWN_INVALID_IF(descriptor->primitive.topology != wgpu::PrimitiveTopology::TriangleList &&
+                            descriptor->primitive.topology != wgpu::PrimitiveTopology::LineList &&
                             descriptor->primitive.topology != wgpu::PrimitiveTopology::Undefined,
-                        "A mesh pipeline draws triangle lists, not %s.",
+                        "A mesh pipeline requires list topology, received %s.",
                         descriptor->primitive.topology);
         if (meshState->task != nullptr) {
             DAWN_TRY_CONTEXT(ValidateProgrammableStage(device, meshState->task->module,

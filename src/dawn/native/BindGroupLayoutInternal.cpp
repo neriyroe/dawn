@@ -705,6 +705,9 @@ BindGroupLayoutInternalBase::BindGroupLayoutInternalBase(
     // Compute various counts of expanded bindings and other metadata.
     std::array<BindingIndex, BindingTypeOrder_Count + 1> counts{};
     for (const auto& binding : mBindingInfo) {
+        if (binding.visibility & (wgpu::ShaderStage::Mesh | wgpu::ShaderStage::Task)) {
+            mUsesNativeStages = true;
+        }
         MatchVariant(
             binding.bindingLayout,
             [&](const BufferBindingInfo& layout) {
@@ -788,6 +791,15 @@ void BindGroupLayoutInternalBase::DestroyImpl(DestroyReason reason) {
 
 ObjectType BindGroupLayoutInternalBase::GetType() const {
     return ObjectType::BindGroupLayoutInternal;
+}
+
+uint32_t BindGroupLayoutInternalBase::GetShaderBindingNumber(BindingIndex index) const {
+    if (!mUsesNativeStages) {
+        return uint32_t{index};
+    }
+    // Precompiled stages address public bindings directly. Expanded external resources follow them.
+    const uint32_t number = uint32_t{GetBindingInfo(index).binding};
+    return number < kMaxBindingsPerBindGroup ? number : kMaxBindingsPerBindGroup + uint32_t{index};
 }
 
 const BindingInfo& BindGroupLayoutInternalBase::GetBindingInfo(BindingIndex bindingIndex) const {

@@ -224,7 +224,7 @@ void BindGroup::WriteDescriptorSetWithoutTemplate(
         write.dstSet = dsSet;
         // Arrays all have a single binding, so compute the binding index for the array, which is
         // the same as the binding index for the 0th element.
-        write.dstBinding = uint32_t{bindingIndex - bindingInfo.indexInArray};
+        write.dstBinding = layout->GetShaderBindingNumber(bindingIndex - bindingInfo.indexInArray);
         write.dstArrayElement = uint32_t{bindingInfo.indexInArray};
         write.descriptorCount = 1;
         write.descriptorType = VulkanDescriptorType(bindingInfo);
@@ -286,7 +286,7 @@ void BindGroup::WriteDescriptorSetWithoutTemplate(
             // transparent in the BindGroup.
             if (auto it = textureToStaticSampler.find(i); it != textureToStaticSampler.end()) {
                 // Write the info of the texture at the binding index for the sampler.
-                write->dstBinding = static_cast<uint32_t>(it->second);
+                write->dstBinding = layout->GetShaderBindingNumber(it->second);
                 write->descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             }
 

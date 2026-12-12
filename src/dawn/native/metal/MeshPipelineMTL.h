@@ -60,12 +60,13 @@ class MeshPipeline {
     uint64_t GetMaxTaskGroups() const;
 
   private:
-    struct BufferSlot {
+    struct ResourceSlot {
         BindingIndex binding;
-        MetalBufferIndex metalIndex;
+        uint32_t metalIndex;
+        BindingInfoType type;
         bool dynamic;
     };
-    PerStage<PerBindGroup<std::vector<BufferSlot>>> mBindings;
+    PerStage<PerBindGroup<std::vector<ResourceSlot>>> mBindings;
     MTLSize mObjectWorkgroupSize = {0, 0, 0};
     MTLSize mMeshWorkgroupSize = {0, 0, 0};
     uint64_t mMaxTaskGroups = 1024;

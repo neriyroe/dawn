@@ -463,6 +463,7 @@ class ShaderModuleBase : public RefCountedWithExternalCount<ApiObjectBase>,
         std::vector<uint8_t> dxil;
         std::vector<uint32_t> spirv;
         std::vector<DawnNativeBinding> bindings;
+        std::vector<DawnNativeVarying> outputs;
         std::string msl;
         std::string mslEntryPoint;
         Extent3D workgroupSize;

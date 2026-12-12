@@ -1825,6 +1825,7 @@ ShaderModuleBase::ShaderModuleBase(DeviceBase* device,
         mNative.dxil.assign(nativeDesc->dxil.begin(), nativeDesc->dxil.end());
         mNative.spirv.assign(nativeDesc->spirv.begin(), nativeDesc->spirv.end());
         mNative.bindings.assign(nativeDesc->bindings.begin(), nativeDesc->bindings.end());
+        mNative.outputs.assign(nativeDesc->outputs.begin(), nativeDesc->outputs.end());
         mNative.msl = std::string(nativeDesc->msl);
         mNative.mslEntryPoint = std::string_view(nativeDesc->mslEntryPoint).empty()
                                    ? mNative.entryPoint : std::string(nativeDesc->mslEntryPoint);
@@ -1868,6 +1869,18 @@ ShaderModuleBase::ShaderModuleBase(DeviceBase* device,
             hasher.Update(ByteSpanFromRef(binding.type));
             hasher.Update(ByteSpanFromRef(binding.minBindingSize));
             hasher.Update(ByteSpanFromRef(binding.metalIndex));
+            hasher.Update(ByteSpanFromRef(binding.samplerType));
+            hasher.Update(ByteSpanFromRef(binding.textureSampleType));
+            hasher.Update(ByteSpanFromRef(binding.viewDimension));
+            hasher.Update(ByteSpanFromRef(binding.multisampled));
+        }
+        hasher.Update(ByteSpanFromRef(mNative.outputs.size()));
+        for (const auto& varying : mNative.outputs) {
+            hasher.Update(ByteSpanFromRef(varying.location));
+            hasher.Update(ByteSpanFromRef(varying.type));
+            hasher.Update(ByteSpanFromRef(varying.components));
+            hasher.Update(ByteSpanFromRef(varying.interpolation));
+            hasher.Update(ByteSpanFromRef(varying.sampling));
         }
         hasher.Update(ByteSpanFromRef(mNative.msl.size()));
         hasher.Update(SpanAsBytes(Span<const char>(mNative.msl)));
@@ -1891,11 +1904,23 @@ std::unique_ptr<EntryPointMetadata> ShaderModuleBase::BuildNativeMetadata() cons
         info.binding = BindingNumber(declared.binding);
         info.arraySize = BindingIndex{1u};
         info.name = "native_" + std::to_string(declared.group) + "_" + std::to_string(declared.binding);
-        BufferBindingInfo buffer;
-        buffer.type = declared.type;
-        buffer.minBindingSize = declared.minBindingSize;
-        buffer.hasDynamicOffset = false;
-        info.bindingInfo = buffer;
+        if (declared.samplerType != wgpu::SamplerBindingType::BindingNotUsed) {
+            SamplerBindingInfo sampler;
+            sampler.type = declared.samplerType;
+            info.bindingInfo = sampler;
+        } else if (declared.textureSampleType != wgpu::TextureSampleType::BindingNotUsed) {
+            TextureBindingInfo texture;
+            texture.sampleType = declared.textureSampleType;
+            texture.viewDimension = declared.viewDimension;
+            texture.multisampled = declared.multisampled;
+            info.bindingInfo = texture;
+        } else {
+            BufferBindingInfo buffer;
+            buffer.type = declared.type;
+            buffer.minBindingSize = declared.minBindingSize;
+            buffer.hasDynamicOffset = false;
+            info.bindingInfo = buffer;
+        }
         metadata->bindings[BindGroupIndex(declared.group)][BindingNumber(declared.binding)] =
             std::move(info);
     }
@@ -1903,7 +1928,25 @@ std::unique_ptr<EntryPointMetadata> ShaderModuleBase::BuildNativeMetadata() cons
         GetDevice()->GetLimits().v1.maxInterStageShaderVariables;
     metadata->usedInterStageVariables.resize(maxInterStageShaderVariables);
     metadata->interStageVariables.resize(maxInterStageShaderVariables);
-    metadata->totalInterStageShaderVariables = 0;
+    // The native descriptor enums index these tables after device validation.
+    constexpr InterStageComponentType components[] = {
+        InterStageComponentType::F32, InterStageComponentType::U32,
+        InterStageComponentType::I32, InterStageComponentType::F16};
+    constexpr InterpolationType interpolations[] = {
+        InterpolationType::Perspective, InterpolationType::Linear, InterpolationType::Flat};
+    constexpr InterpolationSampling samplings[] = {
+        InterpolationSampling::None, InterpolationSampling::Center, InterpolationSampling::Centroid,
+        InterpolationSampling::Sample, InterpolationSampling::First, InterpolationSampling::Either};
+    for (const auto& output : mNative.outputs) {
+        auto& variable = metadata->interStageVariables[output.location];
+        variable.name = "mesh_output_" + std::to_string(output.location);
+        variable.baseType = components[static_cast<uint32_t>(output.type)];
+        variable.componentCount = output.components;
+        variable.interpolationType = interpolations[static_cast<uint32_t>(output.interpolation)];
+        variable.interpolationSampling = samplings[static_cast<uint32_t>(output.sampling)];
+        metadata->usedInterStageVariables[output.location] = true;
+    }
+    metadata->totalInterStageShaderVariables = static_cast<uint32_t>(mNative.outputs.size());
     return metadata;
 }
 
