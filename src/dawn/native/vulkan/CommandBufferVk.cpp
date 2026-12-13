@@ -450,8 +450,8 @@ MaybeError PrepareResourcesForSyncScope(Device* device,
         VkPipelineStageFlags dstStages = 0;
     };
 
-    ImageBarriers vertexImageBarriers;
-    ImageBarriers nonVertexImageBarriers;
+    std::array<ImageBarriers, 2> imageGroups;
+    auto& [vertexImageBarriers, nonVertexImageBarriers] = imageGroups;
 
     BufferBarrier vertexBufferBarrier;
     BufferBarrier nonVertexBufferBarrier;
@@ -521,7 +521,7 @@ MaybeError PrepareResourcesForSyncScope(Device* device,
         }
     }
 
-    for (const ImageBarriers& barriers : {vertexImageBarriers, nonVertexImageBarriers}) {
+    for (const ImageBarriers& barriers : imageGroups) {
         if (!barriers.imageBarriers.empty()) {
             device->fn.CmdPipelineBarrier(recordingContext->commandBuffer, barriers.srcStages,
                                           barriers.dstStages, 0, 0, nullptr, 0, nullptr,
