@@ -210,6 +210,64 @@ TEST_P(RenderBundleTest, BundleAndRenderPassCommands) {
     EXPECT_PIXEL_RGBA8_EQ(kColors[1], renderPass.color, 3, 1);
 }
 
+// Change buffer contents between submits and rebind the same direct state around the bundle.
+TEST_P(RenderBundleTest, RepeatedBundleAcrossSubmissions) {
+    utils::ComboRenderBundleEncoderDescriptor desc = {};
+    desc.colorFormatCount = 1;
+    desc.cColorFormats[0] = renderPass.colorFormat;
+
+    wgpu::BufferDescriptor uniform;
+    uniform.size = 4 * sizeof(float);
+    uniform.usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst;
+    auto color = device.CreateBuffer(&uniform);
+    auto group = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, color}});
+    auto args =
+        utils::CreateBufferFromData<uint32_t>(device, wgpu::BufferUsage::Indirect, {3, 1, 0, 0});
+
+    for (bool indirect : {false, true}) {
+        auto recorder = device.CreateRenderBundleEncoder(&desc);
+        recorder.SetPipeline(pipeline);
+        recorder.SetVertexBuffer(0, vertexBuffer);
+        recorder.SetBindGroup(0, group);
+        for (int draw = 0; draw < 9; ++draw) {
+            recorder.Draw(3, 1, 3);
+        }
+        if (indirect) {
+            recorder.DrawIndirect(args, 0);
+        } else {
+            recorder.Draw(3);
+        }
+        auto bundle = recorder.Finish();
+
+        for (uint32_t i = 0; i < 5; ++i) {
+            const auto& expected = i % 2 ? utils::RGBA8::kRed : utils::RGBA8::kGreen;
+            const float rgba[] = {expected.r / 255.f, expected.g / 255.f, 0.f, 1.f};
+            queue.WriteBuffer(color, 0, rgba, sizeof(rgba));
+
+            auto encoder = device.CreateCommandEncoder();
+            auto pass = encoder.BeginRenderPass(&renderPass.renderPassInfo);
+            auto drawBlue = [&] {
+                pass.SetPipeline(pipeline);
+                pass.SetVertexBuffer(0, vertexBuffer);
+                pass.SetBindGroup(0, bindGroups[1]);
+                pass.Draw(3, 1, 3);
+            };
+            drawBlue();
+            pass.ExecuteBundles(1, &bundle);
+            drawBlue();
+            pass.End();
+
+            auto commands = encoder.Finish();
+            queue.Submit(1, &commands);
+            if (i == 4) {
+                bundle = nullptr;
+            }
+            EXPECT_PIXEL_RGBA8_EQ(expected, renderPass.color, 1, 3);
+            EXPECT_PIXEL_RGBA8_EQ(kColors[1], renderPass.color, 3, 1);
+        }
+    }
+}
+
 // Uses the same render bundle with different viewport settings.
 // The render target is 4x4. We render to (0, 0), (2, 0), (0, 2), (2, 2).
 // Then we check those pixels were rendered to and a few adjacent
@@ -224,7 +282,9 @@ TEST_P(RenderBundleTest, ExecuteSameBundleMultipleTimes) {
     renderBundleEncoder.SetPipeline(pipeline);
     renderBundleEncoder.SetVertexBuffer(0, vertexBuffer);
     renderBundleEncoder.SetBindGroup(0, bindGroups[0]);
-    renderBundleEncoder.Draw(6);
+    for (int draw = 0; draw < 10; ++draw) {
+        renderBundleEncoder.Draw(6);
+    }
 
     wgpu::RenderBundle renderBundle = renderBundleEncoder.Finish();
 
@@ -319,6 +379,7 @@ TEST_P(RenderBundleTest, ExecuteSameBundleMultipleTimesInSameExecuteBundles) {
 DAWN_INSTANTIATE_TEST(RenderBundleTest,
                       D3D11Backend(),
                       D3D12Backend(),
+                      D3D12Backend({"d3d12_native_render_bundles"}),
                       MetalBackend(),
                       OpenGLBackend(),
                       OpenGLESBackend(),

@@ -584,6 +584,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
      {"d3d12_use_gpu_upload_heap_for_staging",
       "Opt into CPU-visible video memory for staging uploads when GPU upload heaps are enabled.",
       "https://gpuopen.com/learn/using-d3d12-heap-type-gpu-upload/", ToggleStage::Device}},
+    {Toggle::D3D12NativeRenderBundles,
+     {"d3d12_native_render_bundles",
+      "Cache eligible repeated render bundles as native D3D12 bundles.",
+      "https://learn.microsoft.com/windows/win32/direct3d12/recording-command-lists-and-bundles",
+      ToggleStage::Device}},
     {Toggle::VulkanUseImageRobustAccess2,
      {"vulkan_use_image_robust_access_2",
       "Disable Tint robustness transform on textures when VK_EXT_robustness2 is supported and "

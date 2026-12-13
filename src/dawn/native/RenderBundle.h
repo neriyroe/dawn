@@ -29,6 +29,7 @@
 #define SRC_DAWN_NATIVE_RENDERBUNDLE_H_
 
 #include <bitset>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -69,6 +70,19 @@ class RenderBundleBase : public ApiObjectBase {
 
     CommandIterator* GetCommands();
 
+    // A backend may retain a recording for the lifetime of the immutable command stream.
+    struct BackendRecording {
+        virtual ~BackendRecording() = default;
+    };
+
+    template <typename T>
+    T& GetOrCreateBackendRecording() {
+        if (!mBackendRecording) {
+            mBackendRecording = std::make_unique<T>();
+        }
+        return static_cast<T&>(*mBackendRecording);
+    }
+
     const AttachmentState* GetAttachmentState() const;
     bool IsDepthReadOnly() const;
     bool IsStencilReadOnly() const;
@@ -85,6 +99,7 @@ class RenderBundleBase : public ApiObjectBase {
     RenderBundleBase(DeviceBase* device, ErrorTag errorTag, StringView label);
 
     CommandIterator mCommands;
+    std::unique_ptr<BackendRecording> mBackendRecording;
     IndirectDrawMetadata mIndirectDrawMetadata;
     Ref<AttachmentState> mAttachmentState;
     bool mDepthReadOnly = false;

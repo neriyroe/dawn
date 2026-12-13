@@ -142,6 +142,7 @@ enum class Toggle {
     D3D12UseRootSignatureVersion1_1,
     D3D12UseGPUUploadHeap,
     D3D12UseGPUUploadHeapForStaging,
+    D3D12NativeRenderBundles,
     VulkanUseImageRobustAccess2,
     VulkanUseBufferRobustAccess2,
     D3D12Use64KBAlignedMSAATexture,

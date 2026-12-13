@@ -78,6 +78,10 @@ class ShaderVisibleDescriptorAllocator {
 
     // Returns the current heap.
     ID3D12DescriptorHeap* GetShaderVisibleHeap() const;
+    HeapVersionID GetHeapSerial() const { return mHeapSerial; }
+
+    struct BundleSlot {};
+    std::shared_ptr<BundleSlot> AcquireBundleSlot() const;
 
     uint32_t GetShaderVisibleHeapMinSize() const;
     uint32_t GetShaderVisibleHeapMaxSize() const;
@@ -94,7 +98,8 @@ class ShaderVisibleDescriptorAllocator {
     bool IsShaderVisibleHeapLockedResidentForTesting() const;
     bool IsLastShaderVisibleHeapInLRUForTesting() const;
 
-    bool IsAllocationStillValid(const GPUDescriptorHeapAllocation& allocation) const;
+    bool IsAllocationStillValid(const GPUDescriptorHeapAllocation& allocation,
+                                bool forBundle = false) const;
 
     Device* GetDevice() const;
 
@@ -124,6 +129,10 @@ class ShaderVisibleDescriptorAllocator {
     // The descriptor count is the current size of the heap in number of descriptors.
     // This is stored on the allocator to avoid extra conversions.
     uint32_t mDescriptorCount = 0;
+
+    // The heap tail is immutable until a heap switch invalidates all native bundles.
+    uint32_t mNextBundleDescriptor = 0;
+    std::shared_ptr<BundleSlot> mBundleSlots;
 };
 }  // namespace dawn::native::d3d12
 

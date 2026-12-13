@@ -74,8 +74,8 @@ SamplerHeapCacheEntry::~SamplerHeapCacheEntry() {
     DAWN_ASSERT(!mCPUAllocation.IsValid());
 }
 
-bool SamplerHeapCacheEntry::Populate(ShaderVisibleDescriptorAllocator* allocator) {
-    if (allocator->IsAllocationStillValid(mGPUAllocation)) {
+bool SamplerHeapCacheEntry::Populate(ShaderVisibleDescriptorAllocator* allocator, bool forBundle) {
+    if (allocator->IsAllocationStillValid(mGPUAllocation, forBundle)) {
         return true;
     }
 
@@ -87,9 +87,9 @@ bool SamplerHeapCacheEntry::Populate(ShaderVisibleDescriptorAllocator* allocator
     // If either failed, return early to re-allocate and switch the heaps.
     const uint32_t descriptorCount = static_cast<uint32_t>(mSamplers.size());
     D3D12_CPU_DESCRIPTOR_HANDLE baseCPUDescriptor;
-    if (!allocator->AllocateGPUDescriptors(descriptorCount,
-                                           device->GetQueue()->GetPendingCommandSerial(),
-                                           &baseCPUDescriptor, &mGPUAllocation)) {
+    const auto serial = forBundle ? kMaxExecutionSerial : device->GetQueue()->GetPendingCommandSerial();
+    if (!allocator->AllocateGPUDescriptors(descriptorCount, serial, &baseCPUDescriptor,
+                                           &mGPUAllocation)) {
         return false;
     }
 

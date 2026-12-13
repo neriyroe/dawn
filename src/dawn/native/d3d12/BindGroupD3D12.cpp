@@ -272,11 +272,12 @@ void BindGroup::DeleteThis() {
     layout->DeallocateBindGroup(this);
 }
 
-bool BindGroup::PopulateViews(ShaderVisibleDescriptorAllocator* viewAllocator) {
+bool BindGroup::PopulateViews(ShaderVisibleDescriptorAllocator* viewAllocator, bool forBundle) {
     const BindGroupLayout* bgl = ToBackend(GetLayout());
 
     const uint32_t descriptorCount = bgl->GetCbvUavSrvDescriptorCount();
-    if (descriptorCount == 0 || viewAllocator->IsAllocationStillValid(mGPUViewAllocation)) {
+    if (descriptorCount == 0 ||
+        viewAllocator->IsAllocationStillValid(mGPUViewAllocation, forBundle)) {
         return true;
     }
 
@@ -286,9 +287,9 @@ bool BindGroup::PopulateViews(ShaderVisibleDescriptorAllocator* viewAllocator) {
     Device* device = ToBackend(GetDevice());
 
     D3D12_CPU_DESCRIPTOR_HANDLE baseCPUDescriptor;
-    if (!viewAllocator->AllocateGPUDescriptors(descriptorCount,
-                                               device->GetQueue()->GetPendingCommandSerial(),
-                                               &baseCPUDescriptor, &mGPUViewAllocation)) {
+    const auto serial = forBundle ? kMaxExecutionSerial : device->GetQueue()->GetPendingCommandSerial();
+    if (!viewAllocator->AllocateGPUDescriptors(descriptorCount, serial, &baseCPUDescriptor,
+                                               &mGPUViewAllocation)) {
         return false;
     }
 
@@ -311,11 +312,12 @@ D3D12_GPU_DESCRIPTOR_HANDLE BindGroup::GetBaseSamplerDescriptor() const {
     return mSamplerAllocationEntry->GetBaseDescriptor();
 }
 
-bool BindGroup::PopulateSamplers(ShaderVisibleDescriptorAllocator* samplerAllocator) {
+bool BindGroup::PopulateSamplers(ShaderVisibleDescriptorAllocator* samplerAllocator,
+                                 bool forBundle) {
     if (mSamplerAllocationEntry == nullptr) {
         return true;
     }
-    return mSamplerAllocationEntry->Populate(samplerAllocator);
+    return mSamplerAllocationEntry->Populate(samplerAllocator, forBundle);
 }
 
 void BindGroup::SetSamplerAllocationEntry(Ref<SamplerHeapCacheEntry> entry) {

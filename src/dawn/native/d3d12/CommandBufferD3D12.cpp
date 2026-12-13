@@ -28,6 +28,7 @@
 #include "src/dawn/native/d3d12/CommandBufferD3D12.h"
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -464,6 +465,58 @@ class ImmediateTracker : public T {
     }
 };
 
+// Compute and graphics share the command list's current PSO, but have separate root bindings.
+class PipelineStateTracker {
+  public:
+    void OnSetPipeline() { ++mRequested; }
+
+    template <typename PipelineType>
+    void Apply(ID3D12GraphicsCommandList* list, PipelineType* pipeline) {
+        if (mBound == pipeline) {
+            return;
+        }
+
+        list->SetPipelineState(pipeline->GetPipelineState());
+        mBound = pipeline;
+        ++mBoundCount;
+
+        if constexpr (std::is_same_v<PipelineType, RenderPipeline>) {
+            const auto topology = pipeline->GetD3D12PrimitiveTopology();
+            if (mTopology != topology) {
+                list->IASetPrimitiveTopology(topology);
+                mTopology = topology;
+                ++mTopologyCount;
+            }
+        }
+    }
+
+    void Invalidate() {
+        mBound = nullptr;
+        mTopology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    }
+
+    void Report(dawn::platform::Platform* platform) const {
+        if (!mRequested || !platform || platform->MonotonicallyIncreasingTime() == 0) {
+            return;
+        }
+        // Report counts per list to keep timing instrumentation out of the draw loop.
+        DAWN_HISTOGRAM_CUSTOM_COUNTS_HPC(platform, "Dawn.Command.PipelineRequests", mRequested, 1,
+                                         100000, 50);
+        DAWN_HISTOGRAM_CUSTOM_COUNTS_HPC(platform, "Dawn.Command.PipelineBinds", mBoundCount, 1,
+                                         100000, 50);
+        DAWN_HISTOGRAM_CUSTOM_COUNTS_HPC(platform, "Dawn.Command.TopologyBinds", mTopologyCount, 1,
+                                         100000, 50);
+    }
+
+  private:
+    // The encoded commands retain their pipeline objects for the entire recording.
+    RAW_PTR_EXCLUSION const PipelineBase* mBound = nullptr;
+    D3D12_PRIMITIVE_TOPOLOGY mTopology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    int mRequested = 0;
+    int mBoundCount = 0;
+    int mTopologyCount = 0;
+};
+
 }  // anonymous namespace
 
 class DescriptorHeapState;
@@ -476,8 +529,15 @@ class BindGroupStateTracker : public BindGroupTrackerBase<false> {
                                                     ImmediateTracker<ComputeImmediatesTracker>>;
 
   public:
-    BindGroupStateTracker(Device* device, DescriptorHeapState* heapState)
-        : Base(), mDevice(device), mHeapState(heapState) {}
+    BindGroupStateTracker(Device* device,
+                          DescriptorHeapState* heapState,
+                          PipelineStateTracker* pipelines)
+        : Base(), mDevice(device), mHeapState(heapState), mPipelines(pipelines) {}
+
+    void OnSetPipeline(PipelineType* pipeline) {
+        Base::OnSetPipeline(pipeline);
+        mPipelines->OnSetPipeline();
+    }
 
     // A WebGPU pipeline layout can map to multiple D3D12 root signatures (PipelineLayoutHandles)
     // when pipelines enable different internal immediates. A different root signature invalidates
@@ -493,6 +553,7 @@ class BindGroupStateTracker : public BindGroupTrackerBase<false> {
         BeforeApply();
 
         ID3D12GraphicsCommandList* commandList = commandContext->GetCommandList();
+        mPipelines->Apply(commandList, CurrentPipeline());
         UpdateRootSignatureIfNecessary(commandList);
 
         PipelineLayout* pipelineLayout = ToBackend(mPipeline->GetLayout());
@@ -593,6 +654,12 @@ class BindGroupStateTracker : public BindGroupTrackerBase<false> {
     }
 
     void ResetRootSamplerTables() { mBoundRootSamplerTables = {}; }
+
+    // ExecuteBundle can replace the graphics root signature and all of its arguments.
+    void InvalidateGraphicsState() {
+        mLastAppliedPipeline = nullptr;
+        mPipelines->Invalidate();
+    }
 
     void MarkBindGroupsDirty() {
         mDirtyBindGroupsObjectChangedOrIsDynamic |= mBindGroupLayoutsMask;
@@ -807,6 +874,7 @@ class BindGroupStateTracker : public BindGroupTrackerBase<false> {
     // instances of this class, so that calling SetID3D12DescriptorHeaps one one sets the descriptor
     // heaps for both.
     raw_ptr<DescriptorHeapState> mHeapState;
+    raw_ptr<PipelineStateTracker> mPipelines;
     raw_ptr<ResourceTable> mResourceTable = nullptr;
 
     PerBindGroup<D3D12_GPU_DESCRIPTOR_HANDLE> mBoundRootSamplerTables = {};
@@ -818,8 +886,10 @@ class DescriptorHeapState {
   public:
     explicit DescriptorHeapState(Device* device)
         : mDevice(device),
-          mComputeBindingTracker(device, this),
-          mGraphicsBindingTracker(device, this) {}
+          mComputeBindingTracker(device, this, &mPipelines),
+          mGraphicsBindingTracker(device, this, &mPipelines) {}
+
+    ~DescriptorHeapState() { mPipelines.Report(mDevice->GetPlatform()); }
 
     void SetID3D12DescriptorHeaps(ID3D12GraphicsCommandList* commandList) {
         DAWN_ASSERT(commandList != nullptr);
@@ -853,6 +923,7 @@ class DescriptorHeapState {
 
   private:
     raw_ptr<Device> mDevice;
+    PipelineStateTracker mPipelines;
     BindGroupStateTracker<ComputePipeline> mComputeBindingTracker;
     BindGroupStateTracker<RenderPipeline> mGraphicsBindingTracker;
 };
@@ -864,6 +935,148 @@ void BindGroupStateTracker<PipelineType>::SetID3D12DescriptorHeaps(
 }
 
 namespace {
+class NativeBundle final : public RenderBundleBase::BackendRecording {
+  public:
+    template <typename Encode>
+    ResultOrError<bool> TryExecute(Device* device,
+                                   ID3D12GraphicsCommandList* parent,
+                                   RenderBundleBase* bundle,
+                                   Encode&& encode) {
+        if (mDeclined) {
+            return false;
+        }
+        if (mDelay != 0) {
+            --mDelay;
+            return false;
+        }
+
+        auto* views = device->GetViewShaderVisibleDescriptorAllocator();
+        auto* samplers = device->GetSamplerShaderVisibleDescriptorAllocator();
+        if (!mList || mViews != views->GetHeapSerial() || mSamplers != samplers->GetHeapSerial()) {
+            mList.Reset();
+            mAllocator.Reset();
+            mSlot.reset();
+
+            // Only a full cache merits a retry when other bundles retire.
+            auto slot = views->AcquireBundleSlot();
+            if (!slot) {
+                mDelay = 63;
+                return false;
+            }
+
+            bool recorded;
+            DAWN_TRY_ASSIGN(recorded, Record(device, bundle, views, samplers, encode));
+            if (!recorded) {
+                mDeclined = true;
+                return false;
+            }
+            mSlot = std::move(slot);
+        }
+
+        SCOPED_DAWN_HISTOGRAM_TIMER_MICROS(device->GetPlatform(),
+                                           "Dawn.Command.NativeBundleReplayUS");
+        // The API bundle can die immediately after submit, before the GPU consumes the list.
+        device->ReferenceUntilUnused(mAllocator);
+        device->ReferenceUntilUnused(mList);
+        parent->ExecuteBundle(mList.Get());
+        return true;
+    }
+
+  private:
+    // Indirect draws can reference pass-specific validation output. Only cache direct work.
+    static bool PrepareDescriptors(RenderBundleBase* bundle,
+                                   ShaderVisibleDescriptorAllocator* views,
+                                   ShaderVisibleDescriptorAllocator* samplers,
+                                   bool* usesMesh) {
+        std::vector<BindGroup*> groups;
+        auto* iter = bundle->GetCommands();
+        iter->Reset();
+        Command type;
+        while (iter->NextCommandId(&type)) {
+            switch (type) {
+                case Command::SetBindGroup: {
+                    auto* cmd = iter->NextCommand<SetBindGroupCmd>();
+                    if (cmd->dynamicOffsetCount != DynamicOffsetsIndex{0u}) {
+                        iter->NextData<BufferDynamicOffset>(cmd->dynamicOffsetCount);
+                    }
+                    groups.push_back(ToBackend(cmd->group.Get()));
+                    break;
+                }
+                case Command::DrawMeshTasks:
+                    *usesMesh = true;
+                    [[fallthrough]];
+                case Command::Draw:
+                case Command::DrawIndexed:
+                case Command::SetRenderPipeline:
+                case Command::SetVertexBuffer:
+                case Command::SetIndexBuffer:
+                    SkipCommand(iter, type);
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        // Never switch a heap inside a bundle. Bail out before recording if its tail is full.
+        for (auto* group : groups) {
+            if (!group->PopulateViews(views, true) || !group->PopulateSamplers(samplers, true)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    template <typename Encode>
+    ResultOrError<bool> Record(Device* device,
+                               RenderBundleBase* bundle,
+                               ShaderVisibleDescriptorAllocator* views,
+                               ShaderVisibleDescriptorAllocator* samplers,
+                               Encode& encode) {
+        bool usesMesh = false;
+        if (!PrepareDescriptors(bundle, views, samplers, &usesMesh)) {
+            return false;
+        }
+
+        SCOPED_DAWN_HISTOGRAM_TIMER_MICROS(device->GetPlatform(),
+                                           "Dawn.Command.NativeBundleRecordUS");
+        ID3D12Device* d3d = device->GetD3D12Device();
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<ID3D12GraphicsCommandList> list;
+        constexpr auto kType = D3D12_COMMAND_LIST_TYPE_BUNDLE;
+        if (FAILED(d3d->CreateCommandAllocator(kType, IID_PPV_ARGS(&allocator))) ||
+            FAILED(
+                d3d->CreateCommandList(0, kType, allocator.Get(), nullptr, IID_PPV_ARGS(&list)))) {
+            return false;
+        }
+
+        CommandRecordingContext recording;
+        recording.Open(list);
+        if (usesMesh && !recording.GetCommandList6()) {
+            return false;
+        }
+        DescriptorHeapState heaps(device);
+        heaps.SetID3D12DescriptorHeaps(list.Get());
+        DAWN_TRY(encode(&recording, heaps.GetGraphicsBindingTracker()));
+        if (FAILED(list->Close())) {
+            return false;
+        }
+
+        mViews = views->GetHeapSerial();
+        mSamplers = samplers->GetHeapSerial();
+        mAllocator = std::move(allocator);
+        mList = std::move(list);
+        return true;
+    }
+
+    uint8_t mDelay = 2;
+    bool mDeclined = false;
+    HeapVersionID mViews{0u};
+    HeapVersionID mSamplers{0u};
+    std::shared_ptr<ShaderVisibleDescriptorAllocator::BundleSlot> mSlot;
+    ComPtr<ID3D12CommandAllocator> mAllocator;
+    ComPtr<ID3D12GraphicsCommandList> mList;
+};
+
 class VertexBufferTracker {
   public:
     void OnSetVertexBuffer(VertexBufferSlot slot, Buffer* buffer, uint64_t offset, uint64_t size) {
@@ -1573,8 +1786,6 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
                 SetComputePipelineCmd* cmd = mCommands.NextCommand<SetComputePipelineCmd>();
                 ComputePipeline* pipeline = ToBackend(cmd->pipeline.Get());
 
-                commandList->SetPipelineState(pipeline->GetPipelineState());
-
                 bindingTracker->OnSetPipeline(pipeline);
                 immediates.OnSetPipeline(pipeline);
                 lastPipeline = pipeline;
@@ -1874,13 +2085,21 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
         commandList->OMSetStencilRef(0);
     }
 
-    RenderPipeline* lastPipeline = nullptr;
-    VertexBufferTracker vertexBufferTracker = {};
-    ImmediateTracker<RenderImmediatesTracker> immediates = {};
+    struct RenderState {
+        RenderPipeline* lastPipeline = nullptr;
+        VertexBufferTracker vertexBufferTracker = {};
+        ImmediateTracker<RenderImmediatesTracker> immediates = {};
+    };
+    RenderState direct;
     IndirectDrawBatcher indirectDrawBatcher(
         commandContext, mRecordIndirectDrawBatches ? &mIndirectDrawBatchCounts : nullptr);
 
-    auto EncodeRenderBundleCommand = [&](CommandIterator* iter, Command type) -> MaybeError {
+    auto encodeCommand =
+        [&](CommandIterator* iter, Command type, CommandRecordingContext* recording,
+            BindGroupStateTracker<RenderPipeline>* bindings, RenderState& state) -> MaybeError {
+        auto& [lastPipeline, vertexBufferTracker, immediates] = state;
+        auto* list = recording->GetCommandList();
+
         // Flush before recording a different command.
         if (type != Command::DrawIndirect && type != Command::DrawIndexedIndirect) {
             indirectDrawBatcher.Flush();
@@ -1889,35 +2108,34 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
             case Command::Draw: {
                 DrawCmd* draw = iter->NextCommand<DrawCmd>();
 
-                DAWN_TRY(bindingTracker->Apply(commandContext, &immediates));
-                vertexBufferTracker.Apply(commandList, lastPipeline);
+                DAWN_TRY(bindings->Apply(recording, &immediates));
+                vertexBufferTracker.Apply(list, lastPipeline);
                 immediates.SetFirstVertexAndInstanceIndex(draw->firstVertex, draw->firstInstance);
-                immediates.Apply(commandContext);
-                commandList->DrawInstanced(draw->vertexCount, draw->instanceCount,
-                                           draw->firstVertex, draw->firstInstance);
+                immediates.Apply(recording);
+                list->DrawInstanced(draw->vertexCount, draw->instanceCount, draw->firstVertex,
+                                    draw->firstInstance);
                 break;
             }
 
             case Command::DrawIndexed: {
                 DrawIndexedCmd* draw = iter->NextCommand<DrawIndexedCmd>();
 
-                DAWN_TRY(bindingTracker->Apply(commandContext, &immediates));
-                vertexBufferTracker.Apply(commandList, lastPipeline);
+                DAWN_TRY(bindings->Apply(recording, &immediates));
+                vertexBufferTracker.Apply(list, lastPipeline);
                 immediates.SetFirstVertexAndInstanceIndex(static_cast<uint32_t>(draw->baseVertex),
                                                           draw->firstInstance);
-                immediates.Apply(commandContext);
-                commandList->DrawIndexedInstanced(draw->indexCount, draw->instanceCount,
-                                                  draw->firstIndex, draw->baseVertex,
-                                                  draw->firstInstance);
+                immediates.Apply(recording);
+                list->DrawIndexedInstanced(draw->indexCount, draw->instanceCount, draw->firstIndex,
+                                           draw->baseVertex, draw->firstInstance);
                 break;
             }
 
             case Command::DrawIndirect: {
                 DrawIndirectCmd* draw = iter->NextCommand<DrawIndirectCmd>();
 
-                DAWN_TRY(bindingTracker->Apply(commandContext, &immediates));
-                vertexBufferTracker.Apply(commandList, lastPipeline);
-                immediates.Apply(commandContext);
+                DAWN_TRY(bindings->Apply(recording, &immediates));
+                vertexBufferTracker.Apply(list, lastPipeline);
+                immediates.Apply(recording);
 
                 IndirectDrawMetadata::ValidatedIndirectDraw validatedDraw =
                     metadata.GetValidatedIndirectDraw(draw, indirectDrawIndex++);
@@ -1933,19 +2151,19 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
             case Command::DrawMeshTasks: {
                 DrawMeshTasksCmd* draw = iter->NextCommand<DrawMeshTasksCmd>();
 
-                DAWN_TRY(bindingTracker->Apply(commandContext, &immediates));
-                immediates.Apply(commandContext);
-                commandContext->GetCommandList6()->DispatchMesh(draw->groupCountX, draw->groupCountY,
-                                                                draw->groupCountZ);
+                DAWN_TRY(bindings->Apply(recording, &immediates));
+                immediates.Apply(recording);
+                recording->GetCommandList6()->DispatchMesh(draw->groupCountX, draw->groupCountY,
+                                                           draw->groupCountZ);
                 break;
             }
 
             case Command::DrawIndexedIndirect: {
                 DrawIndexedIndirectCmd* draw = iter->NextCommand<DrawIndexedIndirectCmd>();
 
-                DAWN_TRY(bindingTracker->Apply(commandContext, &immediates));
-                vertexBufferTracker.Apply(commandList, lastPipeline);
-                immediates.Apply(commandContext);
+                DAWN_TRY(bindings->Apply(recording, &immediates));
+                vertexBufferTracker.Apply(list, lastPipeline);
+                immediates.Apply(recording);
 
                 IndirectDrawMetadata::ValidatedIndirectDraw validatedDraw =
                     metadata.GetValidatedIndirectDraw(draw, indirectDrawIndex++);
@@ -1961,9 +2179,9 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
             case Command::MultiDrawIndirect: {
                 MultiDrawIndirectCmd* draw = iter->NextCommand<MultiDrawIndirectCmd>();
 
-                DAWN_TRY(bindingTracker->Apply(commandContext, &immediates));
-                vertexBufferTracker.Apply(commandList, lastPipeline);
-                immediates.Apply(commandContext);
+                DAWN_TRY(bindings->Apply(recording, &immediates));
+                vertexBufferTracker.Apply(list, lastPipeline);
+                immediates.Apply(recording);
 
                 Buffer* indirectBuffer = ToBackend(draw->indirectBuffer.Get());
                 DAWN_ASSERT(indirectBuffer != nullptr);
@@ -1974,7 +2192,7 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
                 // This is why we can use the same command signature for both.
                 ID3D12CommandSignature* signature =
                     lastPipeline->GetDrawIndirectCommandSignature().signature.Get();
-                commandList->ExecuteIndirect(
+                list->ExecuteIndirect(
                     signature, draw->maxDrawCount, indirectBuffer->GetD3D12Resource(),
                     draw->indirectOffset,
                     countBuffer != nullptr ? countBuffer->GetD3D12Resource() : nullptr,
@@ -1987,9 +2205,9 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
                 MultiDrawIndexedIndirectCmd* draw =
                     iter->NextCommand<MultiDrawIndexedIndirectCmd>();
 
-                DAWN_TRY(bindingTracker->Apply(commandContext, &immediates));
-                vertexBufferTracker.Apply(commandList, lastPipeline);
-                immediates.Apply(commandContext);
+                DAWN_TRY(bindings->Apply(recording, &immediates));
+                vertexBufferTracker.Apply(list, lastPipeline);
+                immediates.Apply(recording);
 
                 Buffer* indirectBuffer = ToBackend(draw->indirectBuffer.Get());
                 DAWN_ASSERT(indirectBuffer != nullptr);
@@ -2000,7 +2218,7 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
                 // in D3D12. This is why we can use the same command signature for both.
                 ID3D12CommandSignature* signature =
                     lastPipeline->GetDrawIndexedIndirectCommandSignature().signature.Get();
-                commandList->ExecuteIndirect(
+                list->ExecuteIndirect(
                     signature, draw->maxDrawCount, indirectBuffer->GetD3D12Resource(),
                     draw->indirectOffset,
                     countBuffer != nullptr ? countBuffer->GetD3D12Resource() : nullptr,
@@ -2018,7 +2236,7 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
                     constexpr uint64_t kPIXBlackColor = 0xff000000;
                     ToBackend(GetDevice())
                         ->GetFunctions()
-                        ->pixSetMarkerOnCommandList(commandList, kPIXBlackColor, label.data());
+                        ->pixSetMarkerOnCommandList(list, kPIXBlackColor, label.data());
                 }
                 break;
             }
@@ -2027,7 +2245,7 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
                 iter->NextCommand<PopDebugGroupCmd>();
 
                 if (ToBackend(GetDevice())->GetFunctions()->IsPIXEventRuntimeLoaded()) {
-                    ToBackend(GetDevice())->GetFunctions()->pixEndEventOnCommandList(commandList);
+                    ToBackend(GetDevice())->GetFunctions()->pixEndEventOnCommandList(list);
                 }
                 break;
             }
@@ -2042,7 +2260,7 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
                     constexpr uint64_t kPIXBlackColor = 0xff000000;
                     ToBackend(GetDevice())
                         ->GetFunctions()
-                        ->pixBeginEventOnCommandList(commandList, kPIXBlackColor, label.data());
+                        ->pixBeginEventOnCommandList(list, kPIXBlackColor, label.data());
                 }
                 break;
             }
@@ -2051,10 +2269,7 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
                 SetRenderPipelineCmd* cmd = iter->NextCommand<SetRenderPipelineCmd>();
                 RenderPipeline* pipeline = ToBackend(cmd->pipeline.Get());
 
-                commandList->SetPipelineState(pipeline->GetPipelineState());
-                commandList->IASetPrimitiveTopology(pipeline->GetD3D12PrimitiveTopology());
-
-                bindingTracker->OnSetPipeline(pipeline);
+                bindings->OnSetPipeline(pipeline);
                 immediates.OnSetPipeline(pipeline);
 
                 lastPipeline = pipeline;
@@ -2069,7 +2284,7 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
                     dynamicOffsets = iter->NextData<BufferDynamicOffset>(cmd->dynamicOffsetCount);
                 }
 
-                bindingTracker->OnSetBindGroup(cmd->index, group, dynamicOffsets);
+                bindings->OnSetBindGroup(cmd->index, group, dynamicOffsets);
                 break;
             }
 
@@ -2089,7 +2304,7 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
                 bufferView.BufferLocation = ToBackend(cmd->buffer.Get())->GetVA() + cmd->offset;
                 bufferView.SizeInBytes = static_cast<uint32_t>(cmd->size);
 
-                commandList->IASetIndexBuffer(&bufferView);
+                list->IASetIndexBuffer(&bufferView);
                 break;
             }
 
@@ -2103,7 +2318,7 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
 
             case Command::SetResourceTable: {
                 SetResourceTableCmd* cmd = iter->NextCommand<SetResourceTableCmd>();
-                bindingTracker->SetResourceTable(ToBackend(cmd->table.Get()));
+                bindings->SetResourceTable(ToBackend(cmd->table.Get()));
                 break;
             }
 
@@ -2194,19 +2409,49 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
 
             case Command::ExecuteBundles: {
                 SCOPED_DAWN_HISTOGRAM_TIMER_MICROS(GetDevice()->GetPlatform(),
-                                                  "Dawn.Command.ReplayBundlesUS");
+                                                   "Dawn.Command.ReplayBundlesUS");
 
                 ExecuteBundlesCmd* cmd = mCommands.NextCommand<ExecuteBundlesCmd>();
                 auto bundles = mCommands.NextData<Ref<RenderBundleBase>>(cmd->count);
 
+                const bool useNative = device->IsToggleEnabled(Toggle::D3D12NativeRenderBundles);
                 for (const auto& bundle : bundles) {
-                    CommandIterator* iter = bundle->GetCommands();
-                    iter->Reset();
-                    while (iter->NextCommandId(&type)) {
-                        DAWN_TRY(EncodeRenderBundleCommand(iter, type));
+                    auto replay = [&](CommandRecordingContext* recording,
+                                      BindGroupStateTracker<RenderPipeline>* bindings,
+                                      RenderState& state) -> MaybeError {
+                        CommandIterator* iter = bundle->GetCommands();
+                        iter->Reset();
+                        Command op;
+                        while (iter->NextCommandId(&op)) {
+                            DAWN_TRY(encodeCommand(iter, op, recording, bindings, state));
+                        }
+                        // Do not batch draws across render bundles.
+                        indirectDrawBatcher.Flush();
+                        return {};
+                    };
+
+                    if (useNative && bundle->GetDrawCount() >= 10 && !bundle->UsesResourceTable()) {
+                        auto& cached = bundle->GetOrCreateBackendRecording<NativeBundle>();
+                        auto record = [&](CommandRecordingContext* recording,
+                                          BindGroupStateTracker<RenderPipeline>* bindings) {
+                            RenderState local;
+                            return replay(recording, bindings, local);
+                        };
+                        bool executed;
+                        DAWN_TRY_ASSIGN(
+                            executed, cached.TryExecute(device, commandList, bundle.Get(), record));
+                        if (executed) {
+                            direct = {};
+                            bindingTracker->InvalidateGraphicsState();
+                            continue;
+                        }
                     }
-                    // Do not batch draws across render bundles.
-                    indirectDrawBatcher.Flush();
+
+                    if (useNative && device->GetPlatform()) {
+                        DAWN_HISTOGRAM_CUSTOM_COUNTS_HPC(
+                            device->GetPlatform(), "Dawn.Command.NativeBundleSkipUS", 0, 1, 2, 3);
+                    }
+                    DAWN_TRY(replay(commandContext, bindingTracker, direct));
                 }
                 break;
             }
@@ -2243,7 +2488,7 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
             }
 
             default: {
-                DAWN_TRY(EncodeRenderBundleCommand(&mCommands, type));
+                DAWN_TRY(encodeCommand(&mCommands, type, commandContext, bindingTracker, direct));
                 break;
             }
         }

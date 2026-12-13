@@ -1601,6 +1601,38 @@ DAWN_INSTANTIATE_TEST(D3D12DescriptorHeapTests,
                       D3D12Backend(),
                       D3D12Backend({"use_d3d12_small_shader_visible_heap"}));
 
+class D3D12BundleDescriptorHeapTests : public D3D12DescriptorHeapTests {};
+
+TEST_P(D3D12BundleDescriptorHeapTests, PersistentTailExpiresOnHeapSwitch) {
+    for (auto* allocator : {mD3DDevice->GetViewShaderVisibleDescriptorAllocator(),
+                            mD3DDevice->GetSamplerShaderVisibleDescriptorAllocator()}) {
+        GPUDescriptorHeapAllocation transient;
+        GPUDescriptorHeapAllocation stable;
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu;
+        ASSERT_TRUE(allocator->AllocateGPUDescriptors(1, mD3DQueue->GetPendingCommandSerial(), &cpu,
+                                                      &transient));
+        ASSERT_TRUE(allocator->AllocateGPUDescriptors(1, kMaxExecutionSerial, &cpu, &stable));
+        EXPECT_FALSE(allocator->IsAllocationStillValid(transient, true));
+        EXPECT_TRUE(allocator->IsAllocationStillValid(stable, true));
+
+        ASSERT_TRUE(mD3DQueue->NextSerial().IsSuccess());
+        EXPECT_FALSE(allocator->IsAllocationStillValid(transient));
+        EXPECT_TRUE(allocator->IsAllocationStillValid(stable));
+
+        GPUDescriptorHeapAllocation overflow;
+        EXPECT_FALSE(allocator->AllocateGPUDescriptors(allocator->GetShaderVisibleHeapMaxSize(),
+                                                       kMaxExecutionSerial, &cpu, &overflow));
+        EXPECT_TRUE(allocator->IsAllocationStillValid(stable, true));
+
+        ASSERT_TRUE(allocator->AllocateAndSwitchShaderVisibleHeap(1).IsSuccess());
+        EXPECT_FALSE(allocator->IsAllocationStillValid(stable, true));
+        EXPECT_FALSE(allocator->IsAllocationStillValid(stable));
+    }
+}
+
+DAWN_INSTANTIATE_TEST(D3D12BundleDescriptorHeapTests,
+                      D3D12Backend({"d3d12_native_render_bundles"}));
+
 class D3D12ResourceTableDescriptorHeapTests : public D3D12DescriptorHeapTests {
   protected:
     // Number of view descriptors implicitly allocated by a ResourceTable, which are

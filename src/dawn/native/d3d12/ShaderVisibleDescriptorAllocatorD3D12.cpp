@@ -110,6 +110,17 @@ ShaderVisibleDescriptorAllocator::ShaderVisibleDescriptorAllocator(
       mDescriptorCount(0) {
     DAWN_ASSERT(heapType == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ||
                 heapType == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+    if (heapType == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV &&
+        device->IsToggleEnabled(Toggle::D3D12NativeRenderBundles)) {
+        mBundleSlots = std::make_shared<BundleSlot>();
+    }
+}
+
+std::shared_ptr<ShaderVisibleDescriptorAllocator::BundleSlot>
+ShaderVisibleDescriptorAllocator::AcquireBundleSlot() const {
+    // One owner on the device and one per live command allocator.
+    constexpr long kMaxBundles = 256;
+    return mBundleSlots.use_count() <= kMaxBundles ? mBundleSlots : nullptr;
 }
 
 bool ShaderVisibleDescriptorAllocator::AllocateGPUDescriptors(
@@ -118,9 +129,18 @@ bool ShaderVisibleDescriptorAllocator::AllocateGPUDescriptors(
     D3D12_CPU_DESCRIPTOR_HANDLE* baseCPUDescriptor,
     GPUDescriptorHeapAllocation* allocation) {
     DAWN_ASSERT(mHeap != nullptr);
-    const uint64_t startOffset = mAllocator.Allocate(descriptorCount, pendingSerial);
-    if (startOffset == RingBufferAllocator::kInvalidOffset) {
-        return false;
+    uint64_t startOffset;
+    if (pendingSerial == kMaxExecutionSerial) {
+        if (descriptorCount > mDescriptorCount - mNextBundleDescriptor) {
+            return false;
+        }
+        startOffset = mNextBundleDescriptor;
+        mNextBundleDescriptor += descriptorCount;
+    } else {
+        startOffset = mAllocator.Allocate(descriptorCount, pendingSerial);
+        if (startOffset == RingBufferAllocator::kInvalidOffset) {
+            return false;
+        }
     }
 
     ID3D12DescriptorHeap* descriptorHeap = mHeap->GetD3D12DescriptorHeap();
@@ -214,6 +234,14 @@ MaybeError ShaderVisibleDescriptorAllocator::AllocateAndSwitchShaderVisibleHeap(
 
     // Grow the heap to fit minDescriptorCount, or grow exponentially, staying under the max limit.
     mDescriptorCount = std::max(minDescriptorCount, mDescriptorCount * 2);
+    uint32_t reserved = 0;
+    if (mDevice->IsToggleEnabled(Toggle::D3D12NativeRenderBundles) &&
+        !mDevice->IsToggleEnabled(Toggle::UseD3D12SmallShaderVisibleHeapForTesting)) {
+        const bool views = mHeapType == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        reserved = std::min(maxDescriptorCount - minDescriptorCount, views ? 65536u : 512u);
+        mDescriptorCount = std::max({mDescriptorCount, minDescriptorCount + reserved,
+                                     views ? 131072u : maxDescriptorCount});
+    }
     mDescriptorCount = std::min(mDescriptorCount, maxDescriptorCount);
 
     // If mDescriptorCount is max, try to retrieve the oldest heap no longer in use by the GPU from
@@ -234,7 +262,8 @@ MaybeError ShaderVisibleDescriptorAllocator::AllocateAndSwitchShaderVisibleHeap(
     // Create a FIFO buffer from the recently created heap.
     mHeap = std::move(descriptorHeap);
     DAWN_ASSERT(mDescriptorCount == (mHeap->GetSize() / mSizeIncrement));
-    mAllocator = RingBufferAllocator(mDescriptorCount);
+    mNextBundleDescriptor = mDescriptorCount - reserved;
+    mAllocator = RingBufferAllocator(mNextBundleDescriptor);
 
     // Invalidate all bindgroup allocations on previously bound heaps by incrementing the heap
     // serial. When a bindgroup attempts to re-populate, it will compare with its recorded
@@ -249,7 +278,7 @@ Device* ShaderVisibleDescriptorAllocator::GetDevice() const {
 }
 
 HeapVersionID ShaderVisibleDescriptorAllocator::GetShaderVisibleHeapSerialForTesting() const {
-    return mHeapSerial;
+    return GetHeapSerial();
 }
 
 uint64_t ShaderVisibleDescriptorAllocator::GetShaderVisibleHeapSizeForTesting() const {
@@ -270,13 +299,15 @@ bool ShaderVisibleDescriptorAllocator::IsLastShaderVisibleHeapInLRUForTesting() 
 }
 
 bool ShaderVisibleDescriptorAllocator::IsAllocationStillValid(
-    const GPUDescriptorHeapAllocation& allocation) const {
-    // Descriptor allocations are only valid for the serial they were created for and are
-    // re-allocated every submit. For this reason, we view any descriptors allocated prior to the
-    // pending submit as invalid. We must also verify the descriptor heap has not switched (because
-    // a larger descriptor heap was needed).
-    return (allocation.GetLastUsageSerial() == mDevice->GetQueue()->GetPendingCommandSerial() &&
-            allocation.GetHeapSerial() == mHeapSerial);
+    const GPUDescriptorHeapAllocation& allocation,
+    bool forBundle) const {
+    if (allocation.GetHeapSerial() != mHeapSerial) {
+        return false;
+    }
+    // Only the immutable tail survives a submit. Direct lists can share those allocations.
+    const ExecutionSerial serial = allocation.GetLastUsageSerial();
+    return serial == kMaxExecutionSerial ||
+           (!forBundle && serial == mDevice->GetQueue()->GetPendingCommandSerial());
 }
 
 ShaderVisibleDescriptorHeap::ShaderVisibleDescriptorHeap(
