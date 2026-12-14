@@ -493,6 +493,29 @@ TEST(BuddyMemoryAllocatorTests, DestroyHeaps) {
     ASSERT_EQ(poolAllocator.GetPoolSizeForTesting(), 0u);
 }
 
+TEST(BuddyMemoryAllocatorTests, IncrementalTrimKeepsNewestIdleHeap) {
+    PlaceholderResourceHeapAllocator heaps;
+    PooledResourceMemoryAllocator pool(&heaps);
+    PlaceholderBuddyResourceAllocator allocator(4096, 128, &pool);
+    auto first = allocator.Allocate(128);
+    auto second = allocator.Allocate(128);
+    auto third = allocator.Allocate(128);
+    auto* newest = third.GetResourceHeap();
+    allocator.Deallocate(first);
+    allocator.Deallocate(second);
+    allocator.Deallocate(third);
+
+    pool.TrimRecycledAllocations(1, 1);
+    EXPECT_EQ(pool.GetPoolSizeForTesting(), 2u);
+    pool.TrimRecycledAllocations(1, 3);
+    EXPECT_EQ(pool.GetPoolSizeForTesting(), 1u);
+    auto reused = allocator.Allocate(128);
+    EXPECT_EQ(reused.GetResourceHeap(), newest);
+    allocator.Deallocate(reused);
+    pool.FreeRecycledAllocations();
+    EXPECT_EQ(pool.GetPoolSizeForTesting(), 0u);
+}
+
 TEST(BuddyMemoryAllocatorTests, TrimPreservesPartiallyOccupiedHeap) {
     class TrackingAllocator : public PlaceholderResourceHeapAllocator {
       public:

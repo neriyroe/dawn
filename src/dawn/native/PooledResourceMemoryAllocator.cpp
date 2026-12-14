@@ -40,13 +40,19 @@ PooledResourceMemoryAllocator::~PooledResourceMemoryAllocator() {
     DAWN_CHECK(mPool.empty());
 }
 
-void PooledResourceMemoryAllocator::FreeRecycledAllocations() {
-    for (auto& resourceHeap : mPool) {
-        DAWN_CHECK(resourceHeap != nullptr);
-        mHeapAllocator->DeallocateResourceHeap(std::move(resourceHeap));
+void PooledResourceMemoryAllocator::TrimRecycledAllocations(size_t keep, size_t maxToFree) {
+    while (mPool.size() > keep && maxToFree > 0) {
+        // Keep the most recently used heaps at the front for LIFO reuse.
+        auto oldest = std::move(mPool.back());
+        mPool.pop_back();
+        DAWN_CHECK(oldest != nullptr);
+        mHeapAllocator->DeallocateResourceHeap(std::move(oldest));
+        --maxToFree;
     }
+}
 
-    mPool.clear();
+void PooledResourceMemoryAllocator::FreeRecycledAllocations() {
+    TrimRecycledAllocations(0, mPool.size());
 }
 
 ResultOrError<std::unique_ptr<ResourceHeapBase>>

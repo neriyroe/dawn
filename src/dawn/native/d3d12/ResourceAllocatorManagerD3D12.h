@@ -128,6 +128,8 @@ class ResourceAllocatorManager {
 
     Ref<AllocationSizeTracker> mAllocatedMemoryTracker;
     Ref<AllocationSizeTracker> mUsedMemoryTracker;
+    ExecutionSerial mLastLargeUpload = kBeginningOfGPUTime;
+    ExecutionSerial mLastUploadTrim = kBeginningOfGPUTime;
 
     std::array<std::unique_ptr<BuddyMemoryAllocator>,
                static_cast<size_t>(ResourceHeapKind::EnumCount)>

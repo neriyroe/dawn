@@ -474,6 +474,22 @@ void ResourceAllocatorManager::Tick(ExecutionSerial completedSerial) {
     }
     mAllocationsToDelete.ClearUpTo(completedSerial);
     mHeapsToDelete.ClearUpTo(completedSerial);
+
+    // A tick can run many times per submission. Keep heaps hot through adjacent upload bursts.
+    constexpr ExecutionSerial kQuietSubmissions(512u);
+    constexpr ExecutionSerial kTrimInterval(16u);
+    if (completedSerial <= mLastLargeUpload ||
+        completedSerial - mLastLargeUpload < kQuietSubmissions ||
+        completedSerial - mLastUploadTrim < kTrimInterval) {
+        return;
+    }
+
+    mLastUploadTrim = completedSerial;
+    constexpr size_t kIdleUploadHeaps = (32ull << 20) / kMinHeapSize;
+    for (auto kind : {ResourceHeapKind::Upload_OnlyBuffers,
+                      ResourceHeapKind::Upload_AllBuffersAndTextures}) {
+        mPooledHeapAllocators[static_cast<size_t>(kind)]->TrimRecycledAllocations(kIdleUploadHeaps, 1);
+    }
 }
 
 void ResourceAllocatorManager::DeallocateMemory(ResourceHeapAllocation& allocation,
@@ -580,6 +596,10 @@ ResultOrError<ResourceHeapAllocation> ResourceAllocatorManager::CreatePlacedReso
     }
 
     Heap* heap = ToBackend(allocation.GetResourceHeap());
+
+    if (blockSize == kMinHeapSize && GetD3D12HeapType(resourceHeapKind) == D3D12_HEAP_TYPE_UPLOAD) {
+        mLastLargeUpload = mDevice->GetQueue()->GetPendingCommandSerial();
+    }
 
     if (resourceHeapKind == ResourceHeapKind::GPUUpload_OnlyBuffers &&
         mDevice->IsToggleEnabled(Toggle::UseD3D12ResidencyManagement) &&

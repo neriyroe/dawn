@@ -55,6 +55,7 @@ class PooledResourceMemoryAllocator : public ResourceHeapAllocator {
     ResultOrError<std::unique_ptr<ResourceHeapBase>> AllocateResourceHeap(uint64_t size) override;
     void DeallocateResourceHeap(std::unique_ptr<ResourceHeapBase> allocation) override;
 
+    void TrimRecycledAllocations(size_t keep, size_t maxToFree);
     void FreeRecycledAllocations();
 
     // For testing purposes.
