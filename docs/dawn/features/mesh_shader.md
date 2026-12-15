@@ -2,7 +2,7 @@
 
 `dawn-mesh-shader` exposes native task/mesh stages through `DawnShaderSourceNative`,
 `DawnMeshPipelineState`, and `DrawMeshTasks` on render pass and bundle encoders.
-Metal requires a Metal 4 device and macOS/iOS/tvOS 26 or newer.
+Metal requires an Apple7 GPU and macOS 13, iOS 16 or tvOS 16 or newer.
 
 Native modules carry DXIL, SPIR-V, or MSL. The backend selects its own source.
 `mslEntryPoint` defaults to `entryPoint`. Metal uses `workgroupSize` as the exact

@@ -60,7 +60,7 @@ uint32_t ResourceSlotLimit(BindingInfoType type) {
 ResultOrUnknownError<NSPRef<id<MTLRenderPipelineState>>> MeshPipeline::Initialize(
     RenderPipeline* pipeline,
     MTLRenderPipelineDescriptor* rasterDescriptor) {
-    if (@available(macOS 26.0, iOS 26.0, tvOS 26.0, *)) {
+    if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
         auto descriptor = AcquireNSRef([MTLMeshRenderPipelineDescriptor new]);
         descriptor.Get().label = rasterDescriptor.label;
         descriptor.Get().fragmentFunction = rasterDescriptor.fragmentFunction;
@@ -150,7 +150,7 @@ ResultOrUnknownError<NSPRef<id<MTLRenderPipelineState>>> MeshPipeline::Initializ
             "Native Metal workgroup exceeds the compiled pipeline limit.");
         return state;
     }
-    return DAWN_VALIDATION_ERROR("Metal mesh pipelines require Metal 4.");
+    return DAWN_VALIDATION_ERROR("Metal mesh pipelines require macOS 13, iOS 16 or tvOS 16.");
 }
 
 void MeshPipeline::ApplyBindings(
@@ -158,7 +158,7 @@ void MeshPipeline::ApplyBindings(
     BindGroupIndex groupIndex,
     BindGroup* group,
     ityp::span<DynamicOffsetsIndex, const BufferDynamicOffset> dynamicOffsets) const {
-    if (@available(macOS 26.0, iOS 26.0, tvOS 26.0, *)) {
+    if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
         for (auto stage : {SingleShaderStage::Task, SingleShaderStage::Mesh}) {
             for (const auto& slot : mBindings[stage][groupIndex]) {
                 if (slot.type == BindingInfoType::Texture) {
@@ -204,7 +204,7 @@ void MeshPipeline::ApplyBindings(
 }
 
 void MeshPipeline::Draw(id<MTLRenderCommandEncoder> encoder, MTLSize groupCount) const {
-    if (@available(macOS 26.0, iOS 26.0, tvOS 26.0, *)) {
+    if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
         [encoder drawMeshThreadgroups:groupCount
             threadsPerObjectThreadgroup:mObjectWorkgroupSize
               threadsPerMeshThreadgroup:mMeshWorkgroupSize];
