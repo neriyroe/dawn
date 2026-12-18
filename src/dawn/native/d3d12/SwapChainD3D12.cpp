@@ -39,6 +39,7 @@
 #include "src/dawn/native/d3d/D3DError.h"
 #include "src/dawn/native/d3d/UtilsD3D.h"
 #include "src/dawn/native/d3d12/DeviceD3D12.h"
+#include "src/dawn/native/d3d12/MeshPipelineWarmup.h"
 #include "src/dawn/native/d3d12/QueueD3D12.h"
 #include "src/dawn/native/d3d12/TextureD3D12.h"
 #include "src/dawn/platform/metrics/HistogramMacros.h"
@@ -103,6 +104,10 @@ MaybeError SwapChain::PresentImpl() {
     mApiTexture->TrackUsageAndTransitionNow(commandContext, kPresentReleaseTextureUsage,
                                             mApiTexture->GetAllSubresources());
     DAWN_TRY(queue->SubmitPendingCommands());
+
+    if (auto* warmup = queue->GetMeshWarmup()) {
+        warmup->OnPresent();
+    }
 
     DAWN_TRY(PresentDXGISwapChain());
 

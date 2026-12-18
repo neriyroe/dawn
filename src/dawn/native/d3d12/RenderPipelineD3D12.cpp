@@ -39,8 +39,10 @@
 #include "src/dawn/native/d3d/D3DError.h"
 #include "src/dawn/native/d3d12/DeviceD3D12.h"
 #include "src/dawn/native/d3d12/ImmediatesLayoutD3D12.h"
+#include "src/dawn/native/d3d12/MeshPipelineWarmup.h"
 #include "src/dawn/native/d3d12/PipelineLayoutD3D12.h"
 #include "src/dawn/native/d3d12/PlatformFunctionsD3D12.h"
+#include "src/dawn/native/d3d12/QueueD3D12.h"
 #include "src/dawn/native/d3d12/ShaderModuleD3D12.h"
 #include "src/dawn/native/d3d12/TextureD3D12.h"
 #include "src/dawn/native/d3d12/UtilsD3D12.h"
@@ -544,6 +546,7 @@ MaybeUnknownError RenderPipeline::InitializeImpl() {
 
     StreamIn(&mCacheKey, descriptorD3D12, *mPipelineLayoutHandle->GetRootSignatureBlob());
     const bool mesh = IsMeshPipeline();
+    mObserveBinds = mesh;
     if (mesh) {
         // The graphics descriptor only contains the pixel stage of a mesh pipeline.
         StreamIn(&mCacheKey, taskBytecode, meshBytecode);
@@ -613,6 +616,18 @@ void RenderPipeline::DestroyImpl(DestroyReason reason) {
 
 D3D12_PRIMITIVE_TOPOLOGY RenderPipeline::GetD3D12PrimitiveTopology() const {
     return mD3d12PrimitiveTopology;
+}
+
+void RenderPipeline::Bind(ID3D12GraphicsCommandList* list) {
+    if (mObserveBinds) {
+        auto* warmup = ToBackend(GetDevice()->GetQueue())->GetMeshWarmup();
+        if (!warmup) {
+            mObserveBinds = false;
+        } else if (warmup->TryBind(list, mPipelineState.Get(), mObservation)) {
+            return;
+        }
+    }
+    list->SetPipelineState(mPipelineState.Get());
 }
 
 ID3D12PipelineState* RenderPipeline::GetPipelineState() const {

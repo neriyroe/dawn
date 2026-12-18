@@ -31,6 +31,7 @@
 #include <limits>
 #include <utility>
 
+#include "dawn/native/D3D12Backend.h"
 #include "dawn/platform/DawnPlatform.h"
 #include "partition_alloc/pointers/raw_ptr.h"
 #include "src/dawn/common/Constants.h"
@@ -191,10 +192,16 @@ bool IsCPUAccessibleResourceHeapKind(ResourceHeapKind resourceHeapKind) {
 // static
 ResultOrError<Ref<Buffer>> Buffer::Create(Device* device,
                                           const UnpackedPtr<BufferDescriptor>& descriptor) {
+    return Create(device, descriptor, nullptr);
+}
+
+ResultOrError<Ref<Buffer>> Buffer::Create(Device* device,
+                                          const UnpackedPtr<BufferDescriptor>& descriptor,
+                                          UploadHeap* cache) {
     Ref<Buffer> buffer = AcquireRef(new Buffer(device, descriptor));
 
     if (auto* hostMappedDesc = descriptor.Get<BufferHostMappedPointer>()) {
-        DAWN_TRY(buffer->InitializeHostMapped(hostMappedDesc));
+        DAWN_TRY(buffer->InitializeHostMapped(hostMappedDesc, cache));
     } else {
         DAWN_TRY(buffer->Initialize(descriptor->mappedAtCreation));
     }
@@ -349,17 +356,27 @@ MaybeError Buffer::Initialize(bool mappedAtCreation) {
     return {};
 }
 
-MaybeError Buffer::InitializeHostMapped(const BufferHostMappedPointer* hostMappedDesc) {
+MaybeError Buffer::InitializeHostMapped(const BufferHostMappedPointer* hostMappedDesc,
+                                        UploadHeap* cache) {
     Device* device = ToBackend(GetDevice());
 
-    ComPtr<ID3D12Device3> d3d12Device3;
-    DAWN_TRY(CheckHRESULT(device->GetD3D12Device()->QueryInterface(IID_PPV_ARGS(&d3d12Device3)),
-                          "QueryInterface ID3D12Device3"));
-
     ComPtr<ID3D12Heap> d3d12Heap;
-    DAWN_TRY(CheckOutOfMemoryHRESULT(d3d12Device3->OpenExistingHeapFromAddress(
-                                         hostMappedDesc->pointer, IID_PPV_ARGS(&d3d12Heap)),
-                                     "ID3D12Device3::OpenExistingHeapFromAddress"));
+    if (cache && cache->mHeap) {
+        ComPtr<ID3D12Device> owner;
+        DAWN_TRY(CheckHRESULT(cache->mHeap->GetDevice(IID_PPV_ARGS(&owner)), "GetDevice"));
+        DAWN_INVALID_IF(owner.Get() != device->GetD3D12Device() ||
+                            cache->mBase != hostMappedDesc->pointer ||
+                            cache->mResource->GetDesc().Width < GetSize(),
+                        "Upload heap does not match the device or memory region.");
+        d3d12Heap = cache->mHeap;
+    } else {
+        ComPtr<ID3D12Device3> d3d12Device3;
+        DAWN_TRY(CheckHRESULT(device->GetD3D12Device()->QueryInterface(IID_PPV_ARGS(&d3d12Device3)),
+                              "QueryInterface ID3D12Device3"));
+        DAWN_TRY(CheckOutOfMemoryHRESULT(d3d12Device3->OpenExistingHeapFromAddress(
+                                             hostMappedDesc->pointer, IID_PPV_ARGS(&d3d12Heap)),
+                                         "ID3D12Device3::OpenExistingHeapFromAddress"));
+    }
 
     uint64_t heapSize = d3d12Heap->GetDesc().SizeInBytes;
 
@@ -399,11 +416,21 @@ MaybeError Buffer::InitializeHostMapped(const BufferHostMappedPointer* hostMappe
     DAWN_TRY(device->GetResidencyManager()->LockAllocation(heap.get()));
 
     ComPtr<ID3D12Resource> placedResource;
-    DAWN_TRY(CheckOutOfMemoryHRESULT(
-        device->GetD3D12Device()->CreatePlacedResource(heap->GetD3D12Heap(), 0, &resourceDescriptor,
-                                                       D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                                       IID_PPV_ARGS(&placedResource)),
-        "ID3D12Device::CreatePlacedResource"));
+    if (cache && cache->mResource) {
+        // A copy-only buffer decays to COMMON when its previous submission completes.
+        placedResource = cache->mResource;
+    } else {
+        DAWN_TRY(CheckOutOfMemoryHRESULT(
+            device->GetD3D12Device()->CreatePlacedResource(heap->GetD3D12Heap(), 0, &resourceDescriptor,
+                                                           D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                           IID_PPV_ARGS(&placedResource)),
+            "ID3D12Device::CreatePlacedResource"));
+        if (cache) {
+            cache->mBase = hostMappedDesc->pointer;
+            cache->mHeap = heap->GetD3D12Heap();
+            cache->mResource = placedResource;
+        }
+    }
 
     mResourceAllocation = {AllocationInfo{0, AllocationMethod::kExternal, mAllocatedSize.value()},
                            0, std::move(placedResource),

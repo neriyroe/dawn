@@ -476,7 +476,11 @@ class PipelineStateTracker {
             return;
         }
 
-        list->SetPipelineState(pipeline->GetPipelineState());
+        if constexpr (std::is_same_v<PipelineType, RenderPipeline>) {
+            pipeline->Bind(list);
+        } else {
+            list->SetPipelineState(pipeline->GetPipelineState());
+        }
         mBound = pipeline;
         ++mBoundCount;
 

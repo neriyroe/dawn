@@ -31,13 +31,16 @@
 #include <utility>
 
 #include "dawn/platform/DawnPlatform.h"
+#include "src/dawn/common/GPUInfo.h"
 #include "src/dawn/common/Math.h"
 #include "src/dawn/native/CommandValidation.h"
 #include "src/dawn/native/Commands.h"
 #include "src/dawn/native/DynamicUploader.h"
+#include "src/dawn/native/PhysicalDevice.h"
 #include "src/dawn/native/d3d/D3DError.h"
 #include "src/dawn/native/d3d12/CommandBufferD3D12.h"
 #include "src/dawn/native/d3d12/DeviceD3D12.h"
+#include "src/dawn/native/d3d12/MeshPipelineWarmup.h"
 #include "src/dawn/native/d3d12/SharedFenceD3D12.h"
 #include "src/dawn/native/d3d12/UtilsD3D12.h"
 #include "src/dawn/platform/tracing/TraceEvent.h"
@@ -72,6 +75,10 @@ MaybeError Queue::Initialize() {
     // value.
     mCommandQueue.As(&mD3d12SharingContract);
 
+    if (gpu_info::IsNvidia(GetDevice()->GetPhysicalDevice()->GetVendorId())) {
+        mMeshWarmup = std::make_unique<MeshPipelineWarmup>(GetDevice());
+    }
+
     DAWN_TRY(CheckHRESULT(d3d12Device->CreateFence(uint64_t{kBeginningOfGPUTime},
                                                    D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&mFence)),
                           "D3D12 create fence"));
@@ -83,6 +90,8 @@ MaybeError Queue::Initialize() {
 }
 
 void Queue::DestroyImpl(DestroyReason reason) {
+    mMeshWarmup.reset();
+
     // Immediately forget about all pending commands for the case where device is lost on its
     // own and WaitForIdleForDestruction isn't called.
     mPendingCommands.Release();
@@ -110,6 +119,10 @@ ID3D12SharingContract* Queue::GetSharingContract() const {
 }
 
 MaybeError Queue::SubmitImpl(Span<CommandBufferBase* const> commands) {
+    if (mMeshWarmup) {
+        mMeshWarmup->RetireExpired();
+    }
+
     CommandRecordingContext* commandContext = GetPendingCommandContext();
     [[maybe_unused]] ExecutionSerial pendingSerial = GetPendingCommandSerial();
 

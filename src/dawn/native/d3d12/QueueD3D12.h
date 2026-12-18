@@ -42,6 +42,7 @@
 namespace dawn::native::d3d12 {
 
 class Device;
+class MeshPipelineWarmup;
 class SharedFence;
 
 class Queue final : public d3d::Queue {
@@ -52,6 +53,7 @@ class Queue final : public d3d::Queue {
     MaybeError WaitForSerial(ExecutionSerial serial);
     CommandRecordingContext* GetPendingCommandContext(SubmitMode submitMode = SubmitMode::Normal);
     ID3D12CommandQueue* GetCommandQueue() const;
+    MeshPipelineWarmup* GetMeshWarmup() const { return mMeshWarmup.get(); }
     ResultOrError<Ref<d3d::SharedFence>> GetOrCreateSharedFence() override;
     ID3D12SharingContract* GetSharingContract() const;
 
@@ -81,6 +83,7 @@ class Queue final : public d3d::Queue {
     void SetLabelImpl() override;
 
     ComPtr<ID3D12Fence> mFence;
+    std::unique_ptr<MeshPipelineWarmup> mMeshWarmup;
     Ref<SharedFence> mSharedFence;
 
     CommandRecordingContext mPendingCommands;

@@ -635,6 +635,8 @@ source_set("sources") {
       "d3d12/HeapD3D12.h",
       "d3d12/ImmediatesLayoutD3D12.h",
       "d3d12/IntegerTypes.h",
+      "d3d12/MeshPipelineWarmup.cpp",
+      "d3d12/MeshPipelineWarmup.h",
       "d3d12/PageableD3D12.cpp",
       "d3d12/PageableD3D12.h",
       "d3d12/PhysicalDeviceD3D12.cpp",

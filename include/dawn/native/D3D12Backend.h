@@ -72,6 +72,37 @@ DAWN_NATIVE_EXPORT ID3D12GraphicsCommandList* GetPendingD3D12CommandList(WGPUDev
 DAWN_NATIVE_EXPORT ID3D12Resource* GetD3D12Resource(WGPUTexture texture);
 // Keeps native readers outside Dawn's submission serial resident until the texture is destroyed.
 DAWN_NATIVE_EXPORT bool KeepTextureResident(WGPUTexture texture);
+
+#define DAWN_D3D12_HAS_UPLOAD_IMPORT 2
+// Imports a dedicated, fully committed VirtualAlloc region as a copy source. On success
+// the caller relinquishes the region until release runs. On failure it retains ownership.
+DAWN_NATIVE_EXPORT WGPUBuffer TryImportUpload(WGPUDevice device,
+                                              void* data,
+                                              size_t size,
+                                              WGPUCallback release,
+                                              void* userdata);
+
+// One cache per VirtualAlloc region. Keep both alive through release and free the cache first.
+class UploadHeap {
+  public:
+    UploadHeap() = default;
+    UploadHeap(const UploadHeap&) = delete;
+    UploadHeap& operator=(const UploadHeap&) = delete;
+
+  private:
+    friend class Buffer;
+    void* mBase = nullptr;
+    Microsoft::WRL::ComPtr<ID3D12Heap> mHeap;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mResource;
+};
+
+// Only reuse a region after the previous upload's release callback has run.
+DAWN_NATIVE_EXPORT WGPUBuffer TryReuseUpload(WGPUDevice device,
+                                             void* data,
+                                             size_t size,
+                                             WGPUCallback release,
+                                             void* userdata,
+                                             UploadHeap* cache);
 DAWN_NATIVE_EXPORT void TransitionD3D12TextureState(WGPUTexture texture, D3D12_RESOURCE_STATES state);
 DAWN_NATIVE_EXPORT void SetTextureInitialized(WGPUTexture texture);
 DAWN_NATIVE_EXPORT uint64_t GetPendingCommandSerial(WGPUDevice device);

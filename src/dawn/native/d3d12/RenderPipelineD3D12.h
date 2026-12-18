@@ -30,6 +30,7 @@
 
 #include "src/dawn/native/RenderPipeline.h"
 #include "src/dawn/native/d3d12/DeviceD3D12.h"
+#include "src/dawn/native/d3d12/MeshPipelineWarmup.h"
 #include "src/dawn/native/d3d12/PipelineLayoutHandle.h"
 #include "src/dawn/native/d3d12/ShaderModuleD3D12.h"
 #include "src/dawn/native/d3d12/d3d12_platform.h"
@@ -49,6 +50,7 @@ class RenderPipeline final : public RenderPipelineBase {
 
     D3D12_PRIMITIVE_TOPOLOGY GetD3D12PrimitiveTopology() const;
     ID3D12PipelineState* GetPipelineState() const;
+    void Bind(ID3D12GraphicsCommandList* list);
 
     PipelineLayoutHandle* GetPipelineLayoutHandle() const;
 
@@ -70,6 +72,8 @@ class RenderPipeline final : public RenderPipelineBase {
 
     Ref<PipelineLayoutHandle> mPipelineLayoutHandle;
     D3D12_PRIMITIVE_TOPOLOGY mD3d12PrimitiveTopology{};
+    MeshPipelineWarmup::Observation mObservation;
+    bool mObserveBinds = false;
     ComPtr<ID3D12PipelineState> mPipelineState;
 };
 

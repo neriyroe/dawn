@@ -41,6 +41,7 @@ namespace dawn::native::d3d12 {
 class CommandRecordingContext;
 class Device;
 class SharedBufferMemory;
+class UploadHeap;
 
 // Number of bytes at the start of a persistently mapped resource that are zeroed right before it is
 // unmapped and released, see `Toggle::D3D12PersistentlyMapBuffersAndClearBufferBeforeDestroy`.
@@ -50,6 +51,9 @@ class Buffer final : public BufferBase {
   public:
     static ResultOrError<Ref<Buffer>> Create(Device* device,
                                              const UnpackedPtr<BufferDescriptor>& descriptor);
+    static ResultOrError<Ref<Buffer>> Create(Device* device,
+                                             const UnpackedPtr<BufferDescriptor>& descriptor,
+                                             UploadHeap* cache);
     static ResultOrError<Ref<Buffer>> CreateFromSharedBufferMemory(
         SharedBufferMemory* memory,
         const UnpackedPtr<BufferDescriptor>& descriptor);
@@ -84,7 +88,7 @@ class Buffer final : public BufferBase {
     ~Buffer() override;
 
     MaybeError Initialize(bool mappedAtCreation);
-    MaybeError InitializeHostMapped(const BufferHostMappedPointer* hostMappedDesc);
+    MaybeError InitializeHostMapped(const BufferHostMappedPointer* hostMappedDesc, UploadHeap* cache);
     MaybeError InitializeAsExternalBuffer(ComPtr<ID3D12Resource> d3d12Buffer,
                                           const UnpackedPtr<BufferDescriptor>& descriptor);
     MaybeError MapAsyncImpl(wgpu::MapMode mode, size_t offset, size_t size) override;

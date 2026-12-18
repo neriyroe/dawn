@@ -34,8 +34,10 @@
 #include <utility>
 
 #include "src/dawn/common/Math.h"
+#include "src/dawn/native/ChainUtils.h"
 #include "src/dawn/native/PhysicalDevice.h"
 #include "src/dawn/native/Surface.h"
+#include "src/dawn/native/d3d12/BufferD3D12.h"
 #include "src/dawn/native/d3d12/DeviceD3D12.h"
 #include "src/dawn/native/d3d12/QueueD3D12.h"
 #include "src/dawn/native/d3d12/ResidencyManagerD3D12.h"
@@ -99,6 +101,53 @@ ID3D12GraphicsCommandList* GetPendingD3D12CommandList(WGPUDevice device) {
 ID3D12Resource* GetD3D12Resource(WGPUTexture texture) {
     Texture* backendTexture = AsD3D12(texture);
     return backendTexture != nullptr ? backendTexture->GetD3D12Resource() : nullptr;
+}
+
+WGPUBuffer TryImportUpload(WGPUDevice device,
+                           void* data,
+                           size_t size,
+                           WGPUCallback release,
+                           void* userdata) {
+    return TryReuseUpload(device, data, size, release, userdata, nullptr);
+}
+
+WGPUBuffer TryReuseUpload(WGPUDevice device,
+                          void* data,
+                          size_t size,
+                          WGPUCallback release,
+                          void* userdata,
+                          UploadHeap* cache) {
+    DeviceBase* base = FromAPI(device);
+    if (!IsD3D12(base) || !ToBackend(base)->GetDeviceInfo().supportsExistingHeap || !data ||
+        !release || size == 0 || size % 4 != 0 ||
+        !IsPtrAligned(data, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)) {
+        return nullptr;
+    }
+
+    auto guard = base->GetGuard();
+    if (base->IsLost() || size > base->GetLimits().v1.maxBufferSize) {
+        return nullptr;
+    }
+
+    // Only the native importer may supply a host pointer. The wire sees a copy-only buffer.
+    BufferHostMappedPointer memory{};
+    memory.pointer = data;
+    memory.disposeCallback = release;
+    memory.userdata = userdata;
+
+    BufferDescriptor descriptor{};
+    descriptor.nextInChain = &memory;
+    descriptor.label = "Imported texture upload";
+    descriptor.usage = wgpu::BufferUsage::CopySrc;
+    descriptor.size = size;
+    auto imported = Buffer::Create(ToBackend(base), Unpack(&descriptor), cache);
+    if (imported.IsError()) {
+        // The driver can refuse the heap under pressure. Let the caller stage it normally.
+        (void)imported.AcquireError();
+        return nullptr;
+    }
+    Ref<BufferBase> buffer = imported.AcquireSuccess();
+    return ToAPI(ReturnToAPI(std::move(buffer)));
 }
 
 bool KeepTextureResident(WGPUTexture texture) {
