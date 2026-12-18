@@ -637,7 +637,7 @@ MaybeError PhysicalDevice::InitializeImpl() {
 }
 
 void PhysicalDevice::InitializeSupportedFeaturesImpl() {
-    if (@available(macOS 26.0, iOS 26.0, tvOS 26.0, *)) {
+    if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
         if ([*mDevice supportsFamily:MTLGPUFamilyApple7]) {
             EnableFeature(Feature::DawnMeshShader);
         }
