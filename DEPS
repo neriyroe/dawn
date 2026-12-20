@@ -25,16 +25,16 @@ vars = {
   'dawn_wasm': False, # Also fetches dependencies required for building WebAssembly.
   'dawn_cmake_version': 'version:2@3.23.3',
   'dawn_cmake_win32_sha1': 'b106d66bcdc8a71ea2cdf5446091327bfdb1bcd7',
-  'dawn_gn_version': 'git_revision:ddc6c4ae595393d43b38e62f2e2baa7661af716f',
+  'dawn_gn_version': 'git_revision:3592282f644d1cad80a621d2789de2b6cf6ce16a',
   # ninja CIPD package version.
   # https://chrome-infra-packages.appspot.com/p/infra/3pp/tools/ninja
   'dawn_ninja_version': 'version:3@1.12.1.chromium.4',
-  'dawn_go_version': 'version:3@1.26.6',
-  'dawn_node_version': 'version:2@20.11.0',
-  'dawn_agility_sdk_version': 'version:2@1.722.0-preview',
-  'dawn_direct3d_warp_version': 'version:3@1.0.21.chromium.1',
+  'dawn_go_version': 'version:3@1.26.11',
+  'dawn_node_version': 'version:3@26.13.1',
+  'dawn_agility_sdk_version': 'version:2@1.621.0',
+  'dawn_direct3d_warp_version': 'version:3@1.0.23.chromium.1',
   'dawn_bazelisk_version': 'version:3@1.29.0',
-  'dawn_llvm-dev_version': 'version:3@22.1.0',
+  'dawn_llvm-dev_version': 'version:3@23.1.7',
   'dawn_zstd_version': 'Lf-seQJdussz81cZXnez5xIxEdkejDRxKumQpHbHMOUC',
 
   # GN variable required by //testing that will be output in the gclient_args.gni
@@ -55,10 +55,10 @@ vars = {
   # different from the project used in 'rbe_instance'
   'rewrapper_cfg_project': '',
   # siso CIPD package version.
-  'siso_version': 'git_revision:3025be9c477069426f08b8235e9545d5b20afd0f',
+  'siso_version': 'git_revision:6d0fd8fbce946f044965a12fee63060cc927afe7',
 
   # CPython 3 CIPD package version for Siso hermetic toolchain.
-  'cpython3_version': 'version:3@3.11.9.chromium.38',
+  'cpython3_version': 'version:3@3.11.9.chromium.39',
 
   # 'magic' text to tell depot_tools that git submodules should be accepted
   # but parity with DEPS file is expected.
@@ -78,7 +78,7 @@ vars = {
 
   # Version of Chromium the DEPS entries synced by scripts/roll_chromium_deps.py
   # were last synced to.
-  'chromium_revision': '36d2b16b185cffd579d4efba7ab1dd9071aaf29e',
+  'chromium_revision': '96186eb4fa4e43467c3005f0cc594ff05061790f',
   # We never want to actually checkout Chromium, but we need a fake DEPS entry
   # in order for the Chromium -> Dawn DEPS autoroller to work.
   'checkout_placeholder_chromium': False,
@@ -100,8 +100,8 @@ vars = {
 
   # Dependency versions for Android builds.
   # These should be all rolled at once to match the values in Chromium.
-  'android_ndk_version': Str('2@30.0.16248370'),
-  'android_sdk_build-tools_version': 'version_37.0.0',
+  'android_ndk_version': Str('2@31.0.16996043'),
+  'android_sdk_build-tools_version': 'version:37.0.0',
   'android_sdk_emulator_version': '9lGp8nTUCRRWGMnI_96HcKfzjnxEJKUcfvfwmA3wXNkC',
   'android_sdk_platform-tools_version': 'qTD9QdBlBf3dyHsN1lJ0RH6AhHxR42Hmg2Ih-Vj4zIEC',
   'android_sdk_platforms_version': 'AAswZ5rZBFDhMaH4QbKPmVtP4vnjiNUW_zPhdWvNe6wC',
@@ -109,11 +109,11 @@ vars = {
 
 deps = {
   'buildtools': {
-    'url': '{chromium_git}/chromium/src/buildtools@c65dc4e8c262156a4a6f8731952711386d7067f3',
+    'url': '{chromium_git}/chromium/src/buildtools@a86b2cf0f78f849bb134d87a3a5215332a5b2bca',
     'condition': 'dawn_standalone',
   },
   'third_party/clang-format/script': {
-    'url': '{chromium_git}/external/github.com/llvm/llvm-project/clang/tools/clang-format.git@0ca48e889615842946cdcc09c4e7ee976dc36444',
+    'url': '{chromium_git}/external/github.com/llvm/llvm-project/clang/tools/clang-format.git@65b9a76faeba5f10c1f331ad729b3bae89defbbb',
     'condition': 'dawn_standalone',
   },
   'buildtools/linux64': {
@@ -142,23 +142,23 @@ deps = {
   },
 
   'third_party/depot_tools': {
-    'url': '{chromium_git}/chromium/tools/depot_tools.git@026f541177cb49a44bcc5118e384949b73ffc43e',
+    'url': '{chromium_git}/chromium/tools/depot_tools.git@723a97797a68172b0649cc242017c446876f9741',
     'condition': 'dawn_standalone',
   },
 
   'third_party/libc++/src': {
-    'url': '{chromium_git}/external/github.com/llvm/llvm-project/libcxx.git@64f64c14ae2f4653af875bd172462a4c5e6afe18',
+    'url': '{chromium_git}/external/github.com/llvm/llvm-project/libcxx.git@2be29ad5ade36a71ad604e71ffd277ca3ea85c6a',
     'condition': 'dawn_standalone',
   },
 
   'third_party/libc++abi/src': {
-    'url': '{chromium_git}/external/github.com/llvm/llvm-project/libcxxabi.git@8e42446dd61148a66220123297964bd3856e7cf9',
+    'url': '{chromium_git}/external/github.com/llvm/llvm-project/libcxxabi.git@2c724179b05bf30cbde94b8220485d0b0912f977',
     'condition': 'dawn_standalone',
   },
 
   # Required by libc++
   'third_party/llvm-libc/src': {
-    'url': '{chromium_git}/external/github.com/llvm/llvm-project/libc.git@7840ec9fbb6be122103494a8f763e45775ef6353',
+    'url': '{chromium_git}/external/github.com/llvm/llvm-project/libc.git@a98b53c7297322b5575d2486097dac6ea1773afa',
     'condition': 'dawn_standalone',
   },
 
@@ -173,15 +173,15 @@ deps = {
   # The //build and //tools/* deps should all be updated in unison, as
   #  there are dependencies between them.
   'build': {
-  'url': '{chromium_git}/chromium/src/build@a2164427409ef421e28a1a91eac5e8c113bf02c4',
+  'url': '{chromium_git}/chromium/src/build@b217c07d16e42d57ff1a78b3ad7f4d4ca7fb6c3c',
     'condition': 'dawn_standalone',
   },
   'tools/clang': {
-  'url': '{chromium_git}/chromium/src/tools/clang@2c77491953fc35d6bd23b8ff72defc692f91ec52',
+  'url': '{chromium_git}/chromium/src/tools/clang@967e99bd06ba9923adbb82d508883026fec90310',
     'condition': 'dawn_standalone',
   },
   'tools/memory': {
-    'url': '{chromium_git}/chromium/src/tools/memory@db1b13009b4ae8a321f7055bcce8e7267ef74729',
+    'url': '{chromium_git}/chromium/src/tools/memory@e33e0c9306aa858fb2ca49dbf73af7f236ba27fe',
     'condition': 'dawn_standalone',
   },
   'tools/valgrind': {
@@ -189,7 +189,7 @@ deps = {
     'condition': 'dawn_standalone',
   },
   'tools/win': {
-    'url': Var('chromium_git') + '/chromium/src/tools/win@d72db9e3040567a7589e00c0ad7ddf25c3b070bc',
+    'url': Var('chromium_git') + '/chromium/src/tools/win@3e4f38b01ed7dc8380cf62a69edfba4754f07789',
     'condition': 'checkout_win and not build_with_chromium',
   },
   'tools/code_coverage': {
@@ -199,7 +199,7 @@ deps = {
 
   # For run-tricium-clang-tidy.py
   'third_party/chromium-tools-build/src': {
-    'url': '{chromium_git}/chromium/tools/build@6b5b5322d96571a83536af973efc37a14e2bf117',
+    'url': '{chromium_git}/chromium/tools/build@fb9072e41186018023ecd6cb8f8f652562a45aae',
     'condition': 'dawn_standalone and checkout_clang_tidy',
   },
 
@@ -287,26 +287,26 @@ deps = {
 
   # Used for Dawn-side GN arg definitions.
   'tools/mb': {
-    'url': '{chromium_git}/chromium/src/tools/mb@d9d97656fe3d24774d59c1719576c582b7edc653',
+    'url': '{chromium_git}/chromium/src/tools/mb@60c711839f7910b56707f6c4ab1015ab34b9e786',
     'condition': 'dawn_standalone',
   },
 
   # Testing, GTest and GMock
   'testing': {
-    'url': '{chromium_git}/chromium/src/testing@d3de57dd38bfc030b51e76b2e33a7c7bfc52b8dc',
+    'url': '{chromium_git}/chromium/src/testing@f197272c35ba25e193f882f06f9bd0d045315b9a',
     'condition': 'dawn_standalone',
   },
   'third_party/libFuzzer/src': {
-    'url': '{chromium_git}/external/github.com/llvm/llvm-project/compiler-rt/lib/fuzzer.git' + '@' + 'c7ea90fb61105752fa78e257e77a7c5d62fff7d3',
+    'url': '{chromium_git}/external/github.com/llvm/llvm-project/compiler-rt/lib/fuzzer.git' + '@' + 'a0f9b3342ad2ff2b106b12ed388772a903d7c3b4',
     'condition': 'dawn_standalone',
   },
   'third_party/googletest/src': {
-    'url': '{chromium_git}/external/github.com/google/googletest@a46a6012a133c7c0929fdae55b321c2fe65f3c5f',
+    'url': '{chromium_git}/external/github.com/google/googletest@784e0bed096412f1ce2e623283478ad0019411a8',
     'condition': 'dawn_standalone',
   },
   # This is a dependency of //testing
   'third_party/catapult': {
-    'url': '{chromium_git}/catapult.git@6a342b1dcaad6ca32fd67d642fe68600a1e85969',
+    'url': '{chromium_git}/catapult.git@3f3353a828d3c511489f4491368024302125ac05',
     'condition': 'dawn_standalone',
   },
   'third_party/google_benchmark/src': {
@@ -314,13 +314,13 @@ deps = {
     'condition': 'dawn_standalone',
   },
   'third_party/perfetto': {
-    'url': '{chromium_git}/external/github.com/google/perfetto.git@66e3df42f6017ae8f1562eaa9ee3aea3f4ede5d5',
+    'url': '{chromium_git}/external/github.com/google/perfetto.git@471fda1b2d195c8577a04de7cb68c93e0a960b56',
     'condition': 'dawn_standalone',
   },
 
   # Required for fuzzing Mesa via tint fuzzers
   'third_party/mesa/src': {
-    'url': '{chromium_git}/external/gitlab.freedesktop.org/mesa/mesa/@66e82ef1f618d147225a04c773991c404a67f82a',
+    'url': '{chromium_git}/external/gitlab.freedesktop.org/mesa/mesa/@3330365c239819d7be054920f5d0485bed909b89',
     'condition': 'checkout_mesa and host_os == "linux"',
   },
   'third_party/llvm-dev': {
@@ -361,77 +361,82 @@ deps = {
   },
 
   'third_party/angle': {
-    'url': '{chromium_git}/angle/angle@7df9c051b45e1881a6415d13f18b402447c96ecb',
+    'url': '{chromium_git}/angle/angle@a62df20d597ce97f6ad41fc95122daeb4d109aaf',
     'condition': 'dawn_standalone',
   },
 
   'third_party/swiftshader': {
-    'url': '{swiftshader_git}/SwiftShader@391ec386e00f0918de2aff8841419bda24cdbf71',
+    'url': '{swiftshader_git}/SwiftShader@8c473a111d30c193683b93600b6f571940800d08',
     'condition': 'dawn_standalone',
   },
 
   'third_party/vulkan-deps': {
-    'url': '{chromium_git}/vulkan-deps@04e415af6663e0eee34646e4d87ebe00b019dddf',
+    'url': '{chromium_git}/vulkan-deps@6350a034f36616379e58830aba31912460e3ffce',
     'condition': 'dawn_standalone',
   },
 
   'third_party/glslang/src': {
-    'url': '{chromium_git}/external/github.com/KhronosGroup/glslang@291d83913ac47c8103daf7138d16bc8072efdce3',
+    'url': '{chromium_git}/external/github.com/KhronosGroup/glslang@77380f9ed994c8b8da96e36f503841440a8daf29',
     'condition': 'dawn_standalone',
   },
 
   'third_party/spirv-headers/src': {
-    'url': '{chromium_git}/external/github.com/KhronosGroup/SPIRV-Headers@f6f78c717057ac7f5f3ea021f3f962aaf9d4da7e',
+    'url': '{chromium_git}/external/github.com/KhronosGroup/SPIRV-Headers@ce4f29cd5a7b810166292fcf2bb0f7fb9918c60e',
     'condition': 'dawn_standalone',
   },
 
   'third_party/spirv-tools/src': {
-    'url': '{chromium_git}/external/github.com/KhronosGroup/SPIRV-Tools@b1d2dc272aee6e6c9454d202fe88cbcbbeaab72c',
+    'url': '{chromium_git}/external/github.com/KhronosGroup/SPIRV-Tools@3c0b4c87968853d17ed98f4d84ae1980177f769d',
     'condition': 'dawn_standalone',
   },
 
   'third_party/vulkan-headers/src': {
-    'url': '{chromium_git}/external/github.com/KhronosGroup/Vulkan-Headers@d277a0a3cda9c682708c93279f0c72cd6b0ae3f3',
+    'url': '{chromium_git}/external/github.com/KhronosGroup/Vulkan-Headers@27673755cc88467e5d201001df7152475275a97f',
     'condition': 'dawn_standalone',
   },
 
   'third_party/vulkan-loader/src': {
-    'url': '{chromium_git}/external/github.com/KhronosGroup/Vulkan-Loader@7d76ff3c3eac272ed37f606e13915b3bd288c30b',
+    'url': '{chromium_git}/external/github.com/KhronosGroup/Vulkan-Loader@85adf3bc5b88235396bdd3f9c057d8aa83c9c7b6',
     'condition': 'dawn_standalone',
   },
 
   'third_party/vulkan-tools/src': {
-    'url': '{chromium_git}/external/github.com/KhronosGroup/Vulkan-Tools@01d98ef3721bf2a3bf5a1b09ba24b43eb2232fa8',
+    'url': '{chromium_git}/external/github.com/KhronosGroup/Vulkan-Tools@38b67334fdec800f76680d365c9dfc4595f1f78b',
     'condition': 'dawn_standalone',
   },
 
   'third_party/vulkan-utility-libraries/src': {
-    'url': '{chromium_git}/external/github.com/KhronosGroup/Vulkan-Utility-Libraries@92ff93e94cbf0244336720ed98cbfdc2c84d5350',
+    'url': '{chromium_git}/external/github.com/KhronosGroup/Vulkan-Utility-Libraries@0e444b0ae29a920801d1eb5df1046a4932b96131',
     'condition': 'dawn_standalone',
   },
 
   'third_party/vulkan-validation-layers/src': {
-    'url': '{chromium_git}/external/github.com/KhronosGroup/Vulkan-ValidationLayers@1400072b781d770a4592d3781a7659859abc1193',
+    'url': '{chromium_git}/external/github.com/KhronosGroup/Vulkan-ValidationLayers@40e01c593c7c7365a5baf0b70c9970ae21493a71',
     'condition': 'dawn_standalone',
   },
 
   'third_party/zlib': {
-    'url': '{chromium_git}/chromium/src/third_party/zlib@401d1853956d408bfd327ee5e54c1c7b67086f87',
+    'url': '{chromium_git}/chromium/src/third_party/zlib@2ca6c6d74020a2b02b80741c68843ff121490186',
+    'condition': 'dawn_standalone',
+  },
+
+  'third_party/minizip': {
+    'url': '{chromium_git}/chromium/src/third_party/minizip@b0a903839b9285066c09ea8c3f96b645bded79db',
     'condition': 'dawn_standalone',
   },
 
   'third_party/abseil-cpp': {
-    'url': '{chromium_git}/chromium/src/third_party/abseil-cpp@fd9aa96c94f60aa86933ba121e4f7f009dcdf509',
+    'url': '{chromium_git}/chromium/src/third_party/abseil-cpp@f633142267b2f4562824ea6946027a6585d02939',
     'condition': 'dawn_standalone',
   },
 
   'third_party/directx-shader-compiler/src': {
-    'url': '{chromium_git}/external/github.com/microsoft/DirectXShaderCompiler@2600ae89a6153302421b13b4db7d3bd1bd0d9385',
+    'url': '{chromium_git}/external/github.com/microsoft/DirectXShaderCompiler@f8a3aadc0b37c6721dc82177b7899d60a10a71d7',
   },
 
   'third_party/directx-headers/src': {
-    # The non-Windows build of DXC depends on DirectX-Headers, and at a specific commit (not ToT)
-    'url': '{chromium_git}/external/github.com/microsoft/DirectX-Headers@980971e835876dc0cde415e8f9bc646e64667bf7',
+    # Keep this aligned with DXC's external/DirectX-Headers for non-Windows builds.
+    'url': '{chromium_git}/external/github.com/microsoft/DirectX-Headers@bd514ce9b0c3504610e27a5d51a2f9c31063c281',
     'condition': 'host_os != "win"',
   },
 
@@ -467,7 +472,7 @@ deps = {
 
   # WebGPU CTS - Used both by the dawn_node tests and transitively by Chromium.
   'third_party/webgpu-cts': {
-    'url': '{chromium_git}/external/github.com/gpuweb/cts@1d8c6b1faff9cdf6bc6365b278d013dede34dd5c',
+    'url': '{chromium_git}/external/github.com/gpuweb/cts@4bb3570b7ec5a0b76926627fd6ac1a07c437b718',
     'condition': 'build_with_chromium or dawn_standalone',
   },
 
@@ -678,40 +683,40 @@ deps = {
 
   # Misc dependencies inherited from Tint
   'third_party/protobuf': {
-    'url': '{chromium_git}/chromium/src/third_party/protobuf@3813fd5b3029807583e5d2549a40d78fa499c3e8',
+    'url': '{chromium_git}/chromium/src/third_party/protobuf@c43cefbe4d2d5a6c6ff106fb6b0f6ed43f750565',
     'condition': 'dawn_standalone',
   },
 
   'tools/protoc_wrapper': {
-    'url': '{chromium_git}/chromium/src/tools/protoc_wrapper@5c77c0c9fdebb2d87378bcea183e4c6937fd8c53',
+    'url': '{chromium_git}/chromium/src/tools/protoc_wrapper@c43e407dbd7524b10b7152d9af8a4bfe9f318c5b',
     'condition': 'dawn_standalone',
   },
 
   'third_party/libprotobuf-mutator/src': {
-    'url': '{chromium_git}/external/github.com/google/libprotobuf-mutator.git@a0448e5055e4740774e00d496f016d9fcd572200',
+    'url': '{chromium_git}/external/github.com/google/libprotobuf-mutator.git@30d66e2b1fdbc41878e658daeff3d8f4da016ace',
     'condition': 'dawn_standalone',
   },
 
   'third_party/fuzztest/src': {
-    'url': '{chromium_git}/external/github.com/google/fuzztest.git@5f4474e9d9286e9cf40e309979abe19069d8acde',
+    'url': '{chromium_git}/external/github.com/google/fuzztest.git@84fd8ec951db143664414fd1ef777db84cc74b0c',
     'condition': 'dawn_standalone',
   },
 
   'third_party/re2/src': {
-    'url': '{chromium_git}/external/github.com/google/re2.git@2da0056814cf180480a19f5cf811e7e1c054bf6d',
+    'url': '{chromium_git}/external/github.com/google/re2.git@f8d59480c652c6ced3de7de5a54f43769c6feb1a',
     'condition': 'dawn_standalone',
   },
 
   # Dependencies for PartitionAlloc.
   # Doc: https://docs.google.com/document/d/1wz45t0alQthsIU9P7_rQcfQyqnrBMXzrOjSzdQo-V-A
   'third_party/partition_alloc': {
-    'url': '{chromium_git}/chromium/src/base/allocator/partition_allocator.git@637784d022e9e7c7107540d53b352ddc494dc347',
+    'url': '{chromium_git}/chromium/src/base/allocator/partition_allocator.git@5331894c5a917faf3d8a499636a1703144299f16',
     'condition': 'dawn_standalone',
   },
 
   # For Android builds in standalone.
   'third_party/android_sdk': {
-    'url': Var('chromium_git') + '/chromium/src/third_party/android_sdk@c4d16bfe5cf8720e6dba6f571110deb14a51d6cf',
+    'url': Var('chromium_git') + '/chromium/src/third_party/android_sdk@55a1c2644e23f56bce8f62b1ca70f133a6548589',
     'condition': 'checkout_android and dawn_standalone',
   },
   'third_party/android_sdk/public': {
@@ -734,7 +739,7 @@ deps = {
       },
       {
         'package': 'chromium/third_party/android_sdk/public/cmdline-tools/${{os}}',
-        'version': 'version:23.0.0',
+        'version': 'version:24.0.0',
       },
     ],
     'condition': 'checkout_android and dawn_standalone',
@@ -756,7 +761,7 @@ deps = {
     'packages': [
       {
         'package': 'chromium/third_party/jdk/${{platform}}',
-        'version': 'version:2@jdk-25.0.5+8.f32c55fd1a.cr0',
+        'version': 'version:2@jdk-25.0.5.1+2.3e88f80738.cr0',
       },
     ],
     'condition': 'checkout_android and dawn_standalone and non_git_source and '
@@ -765,14 +770,14 @@ deps = {
     'dep_type': 'cipd',
   },
   'third_party/android_build_tools': {
-    'url': Var('chromium_git') + '/chromium/src/third_party/android_build_tools@917d8b0dcd88bf784f554f842070019d952ea235',
+    'url': Var('chromium_git') + '/chromium/src/third_party/android_build_tools@504d5f6954872d6e24d5a732e475e562a762c6fa',
     'condition': 'checkout_android and dawn_standalone',
   },
   'third_party/android_build_tools/aapt2/cipd': {
     'packages': [
       {
         'package': 'chromium/third_party/android_build_tools/aapt2/${{platform}}',
-        'version': 'version:2@9.6.0-alpha01-16666295',
+        'version': 'version:2@9.7.0-alpha01-17249039',
       },
     ],
     'condition': 'checkout_android and dawn_standalone',
@@ -782,7 +787,7 @@ deps = {
     'packages': [
       {
         'package': 'chromium/third_party/android_build_tools/manifest_merger',
-        'version': 'PbzJDouck_KSB5OWj3uChmyaHvGs-uZkVx8fEU1izLEC',
+        'version': 'mjsbGakGs6yyKHM4GhIwhyf2iTJkeaK6FNN4YqvMwHMC',
       },
     ],
     'condition': 'checkout_android and dawn_standalone',
@@ -840,7 +845,7 @@ deps = {
 
   # V8 and its dependencies for standalone builds.
   'third_party/v8/src': {
-    'url': '{chromium_git}/v8/v8.git@41c9dc867df2d2b1350eb5a71cb4d0699cb986a7',
+    'url': '{chromium_git}/v8/v8.git@91830bdd223bd72499e0dd6ccab1d56478331a30',
     'condition': 'dawn_standalone and checkout_v8',
   },
 
@@ -850,7 +855,7 @@ deps = {
   },
 
   'third_party/fast_float/src': {
-    'url': '{chromium_git}/external/github.com/fastfloat/fast_float.git@517e6b8e008341fc4ebf80cc709d8b51610a888e',
+    'url': '{chromium_git}/external/github.com/fastfloat/fast_float.git@dd25733fc73159330a883da357632ca517e17703',
     'condition': 'dawn_standalone and checkout_v8',
   },
 
@@ -875,7 +880,7 @@ deps = {
   },
 
   'third_party/boringssl/src': {
-    'url': '{boringssl_git}/boringssl.git@a003590712db258f80de823b660ee788589c98cf',
+    'url': '{boringssl_git}/boringssl.git@206085077de9c59ee63cfa957e20ccd5d630299c',
     'condition': 'dawn_standalone and checkout_v8',
   },
 
@@ -890,31 +895,31 @@ deps = {
     'condition': 'dawn_standalone and checkout_v8',
     'objects': [
       {
-        'object_name': 'Linux_x64/rust-libclang-96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-5-llvmorg-24-init-17044-gc3223914.tar.xz',
-        'sha256sum': 'bdfa70274badca548d73b95f353ebc6451c96c6ada1e561c6da880f857f21bb6',
-        'size_bytes': 23186936,
-        'generation': 1794385350228067,
+        'object_name': 'Linux_x64/rust-libclang-b8794ab3b96cbe1cd0698ecec35b7ffcedc9e995-1-llvmorg-24-init-22876-g87a9299d.tar.xz',
+        'sha256sum': '4bf9ff412ffb202aa07fca87aae1307792c53cff2afe107ed950c1b655f1d38d',
+        'size_bytes': 23194916,
+        'generation': 1795795790701706,
         'condition': 'host_os == "linux" and non_git_source',
       },
       {
-        'object_name': 'Mac/rust-libclang-96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-5-llvmorg-24-init-17044-gc3223914.tar.xz',
-        'sha256sum': 'daa332f90f0237bd1389cfa482957eee5f08cd341c42b3c0f7ec9ee96cf90544',
-        'size_bytes': 23333728,
-        'generation': 1794385354028288,
+        'object_name': 'Mac/rust-libclang-b8794ab3b96cbe1cd0698ecec35b7ffcedc9e995-1-llvmorg-24-init-22876-g87a9299d.tar.xz',
+        'sha256sum': '01ee990308cfe97489131b3655aec869032d34b9fea38184a7e55f7b9b73c588',
+        'size_bytes': 23327384,
+        'generation': 1795795794665318,
         'condition': 'host_os == "mac" and host_cpu == "x64"',
       },
       {
-        'object_name': 'Mac_arm64/rust-libclang-96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-5-llvmorg-24-init-17044-gc3223914.tar.xz',
-        'sha256sum': '4bfdfe46686aa3c1f8f6fd9447fac5e37e699bccf213138b279c99a71c732a03',
-        'size_bytes': 20988176,
-        'generation': 1794385358033896,
+        'object_name': 'Mac_arm64/rust-libclang-b8794ab3b96cbe1cd0698ecec35b7ffcedc9e995-1-llvmorg-24-init-22876-g87a9299d.tar.xz',
+        'sha256sum': '0e7fea322c67ca65053368973600ebd7fae547bcb18c3c9a016894ae05291882',
+        'size_bytes': 20961064,
+        'generation': 1795795798850685,
         'condition': 'host_os == "mac" and host_cpu == "arm64"',
       },
       {
-        'object_name': 'Win/rust-libclang-96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-5-llvmorg-24-init-17044-gc3223914.tar.xz',
-        'sha256sum': '7b4dd46967b0a84b83ab6aa6f3999ca18b15926c5f05a481445e47aaed2558e2',
-        'size_bytes': 21906524,
-        'generation': 1794385361865408,
+        'object_name': 'Win/rust-libclang-b8794ab3b96cbe1cd0698ecec35b7ffcedc9e995-1-llvmorg-24-init-22876-g87a9299d.tar.xz',
+        'sha256sum': '9d15ffa27df6f62a2ab1603934e8a8e97a016290ae588a37bf756182994e9d70',
+        'size_bytes': 21889040,
+        'generation': 1795795802638663,
         'condition': 'host_os == "win"',
       },
     ],

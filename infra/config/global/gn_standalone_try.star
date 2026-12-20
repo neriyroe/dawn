@@ -278,8 +278,7 @@ dawn_win_functional_cq_tester(
         "ci/dawn-win-x64-builder-rel",
         "ci/dawn-win-x64-amd-rx5500xt-rel",
         "ci/dawn-win-x64-intel-uhd630-rel",
-        # TODO(crbug.com/458768121): Add the UHD 770 config when capacity has
-        # recovered.
+        "ci/dawn-win-x64-intel-uhd770-rel",
         "ci/dawn-win-x64-nvidia-gtx1660-rel",
         "ci/dawn-win-x64-sws-rel",
     ],
@@ -301,7 +300,9 @@ dawn_win_functional_cq_tester_without_node(
     description_html = "Tests release Dawn on Win/x86 on multiple hardware configs. Blocks CL submission",
     mirrors = [
         "ci/dawn-win-x86-builder-rel",
-        "ci/dawn-win-x86-intel-uhd630-rel",
+        # dawn-win-x86-intel-uhd630-rel is not mirrored due to capacity issues
+        # and relatively low value provided by its configuration. See
+        # crbug.com/590504070.
         "ci/dawn-win-x86-nvidia-gtx1660-rel",
         "ci/dawn-win-x86-sws-rel",
     ],

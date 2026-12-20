@@ -276,7 +276,9 @@ wgpu::BufferUsage ComputeInternalBufferUsages(const DeviceBase* device,
         }
     }
 
-    if ((usage & wgpu::BufferUsage::CopySrc) && device->IsToggleEnabled(Toggle::UseBlitForB2T)) {
+    if ((usage & wgpu::BufferUsage::CopySrc) &&
+        (device->IsToggleEnabled(Toggle::UseBlitForB2T) ||
+         device->IsToggleEnabled(Toggle::UseBlitForBGRA8UnormB2T))) {
         if (device->CanAddStorageUsageToBufferWithoutSideEffects(kReadOnlyStorageBuffer, usage,
                                                                  bufferSize)) {
             // If the backend is ok with using this kind of buffer as readonly storage buffer,
@@ -596,7 +598,8 @@ uint64_t BufferBase::GetSize() const {
 
 uint64_t BufferBase::GetAllocatedSize() const {
     // The backend must initialize this value.
-    return mAllocatedSize.value();
+    DAWN_ASSERT(mAllocatedSize >= mSize);
+    return mAllocatedSize;
 }
 
 wgpu::BufferUsage BufferBase::GetInternalUsage() const {
@@ -960,8 +963,15 @@ MaybeError BufferBase::CopyFromStagingBuffer() {
 
     auto deviceGuard = GetDevice()->GetGuard();
 
-    DAWN_TRY(
-        GetDevice()->CopyFromStagingToBuffer(mStagingBuffer.Get(), 0, this, 0, GetAllocatedSize()));
+    {
+        BufferBase::ScopedUseBuffer scopedUseStaging;
+        if (!GetDevice()->SupportsPersistentlyMappedStagingBuffer()) {
+            DAWN_TRY(mStagingBuffer->Unmap());
+            scopedUseStaging = mStagingBuffer->UseInternal();
+        }
+        DAWN_TRY(GetDevice()->CopyFromStagingToBuffer(mStagingBuffer.Get(), 0, this, 0,
+                                                      GetAllocatedSize()));
+    }
     mStagingBuffer = nullptr;
 
     return GetDevice()->GetDynamicUploader()->OnStagingMemoryFreePendingOnSubmit(
@@ -1213,11 +1223,14 @@ MaybeError BufferBase::UploadData(uint64_t bufferOffset, Span<const std::byte> d
 
     return GetDevice()->GetDynamicUploader()->WithUploadReservation(
         data.size(), kCopyBufferToBufferOffsetAlignment,
-        [&](UploadReservation reservation) -> MaybeError {
-            reservation.mappedData.CopyFrom(data);
-            return GetDevice()->CopyFromStagingToBuffer(reservation.buffer.Get(),
-                                                        reservation.offsetInBuffer, this,
-                                                        bufferOffset, data.size());
+        [&](UploadReservation& reservation) -> MaybeError {
+            reservation.GetMappedData().CopyFrom(data);
+
+            StagingBuffer staging;
+            DAWN_TRY_ASSIGN(staging, reservation.FinishWrite());
+
+            return GetDevice()->CopyFromStagingToBuffer(staging.buffer, staging.offsetInBuffer,
+                                                        this, bufferOffset, data.size());
         });
 }
 

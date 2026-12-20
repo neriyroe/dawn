@@ -32,6 +32,8 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
+#include <memory>
 #include <vector>
 
 #include "dawn/native/DawnNative.h"
@@ -162,6 +164,32 @@ DAWN_NATIVE_EXPORT void RequestSwapchainInterposer(VulkanSwapchainInterposer hoo
 DAWN_NATIVE_EXPORT bool SetHDRMetadata(WGPUSurface surface, const VkHdrMetadataEXT& metadata);
 // The configured chain's actual image count, or zero when it is not a Vulkan chain.
 DAWN_NATIVE_EXPORT uint32_t GetSwapchainImageCount(WGPUSurface surface);
+
+// Owning wrapper for VkAllocationCallbacks. Dawn creates this on demand (createAllocationCallbacks)
+// and maintains ownership to guarantee the userdata outlives the Vulkan object.
+class DAWN_NATIVE_EXPORT VulkanAllocationCallbacks {
+  public:
+    VulkanAllocationCallbacks() = default;
+    VulkanAllocationCallbacks(const VulkanAllocationCallbacks&) = delete;
+    VulkanAllocationCallbacks& operator=(const VulkanAllocationCallbacks&) = delete;
+    VulkanAllocationCallbacks(VulkanAllocationCallbacks&&) = delete;
+    VulkanAllocationCallbacks& operator=(VulkanAllocationCallbacks&&) = delete;
+    virtual ~VulkanAllocationCallbacks();
+
+    virtual const VkAllocationCallbacks* GetCallbacks() const = 0;
+};
+
+// Can be chained in WGPUInstanceDescriptor
+struct DAWN_NATIVE_EXPORT VulkanInstanceDescriptor : wgpu::ChainedStruct {
+    VulkanInstanceDescriptor();
+
+    // Optional factory to create VkAllocationCallbacks for vkCreateInstance/vkDestroyInstance
+    // (which will also be inherited by devices and objects from this instance if not overridden).
+    // Dawn copies this function and may invoke it 0+ times (e.g., per ICD) from any thread during
+    // the Instance's lifetime, so any captures must remain valid until after the Instance is
+    // dropped (e.g. by simply not capturing anything by reference).
+    std::function<std::unique_ptr<VulkanAllocationCallbacks>()> createAllocationCallbacks;
+};
 
 // Can be chained in WGPURequestAdapterOptions
 struct DAWN_NATIVE_EXPORT RequestAdapterOptionsVulkanUUIDs : wgpu::ChainedStruct {

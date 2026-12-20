@@ -49,6 +49,33 @@ constexpr uint64_t kIdleStagingCap = 64ULL * 1024 * 1024;
 constexpr uint64_t kStagingInFlightCap = 64ULL * 1024 * 1024;
 }  // anonymous namespace
 
+UploadReservation::UploadReservation() = default;
+UploadReservation::~UploadReservation() = default;
+UploadReservation::UploadReservation(UploadReservation&&) = default;
+UploadReservation& UploadReservation::operator=(UploadReservation&&) = default;
+
+UploadReservation::UploadReservation(DeviceBase* device,
+                                     Ref<BufferBase> buffer,
+                                     Span<std::byte> mappedData,
+                                     uint64_t offsetInBuffer)
+    : mDevice(device),
+      mBuffer(std::move(buffer)),
+      mMappedData(mappedData),
+      mOffsetInBuffer(offsetInBuffer) {}
+
+ResultOrError<StagingBuffer> UploadReservation::FinishWrite() {
+    DAWN_ASSERT(mBuffer != nullptr);
+    DAWN_ASSERT(!mFinishedWriting);
+    mMappedData = {};
+    mFinishedWriting = true;
+
+    if (!mDevice->SupportsPersistentlyMappedStagingBuffer()) {
+        DAWN_TRY(mBuffer->Unmap());
+        mScopedUse = mBuffer->UseInternal();
+    }
+    return StagingBuffer{mBuffer.Get(), mOffsetInBuffer};
+}
+
 DynamicUploader::DynamicUploader(DeviceBase* device) : mDevice(device) {}
 
 ResultOrError<UploadReservation> DynamicUploader::Reserve(uint64_t allocationSize,
@@ -62,14 +89,10 @@ ResultOrError<UploadReservation> DynamicUploader::Reserve(uint64_t allocationSiz
         Ref<BufferBase> stagingBuffer;
         DAWN_TRY_ASSIGN(stagingBuffer, AcquireStaging(StagingSizeFor(alignedAllocationSize)));
 
-        UploadReservation reservation;
-        reservation.mappedData =
+        Span<std::byte> mappedData =
             stagingBuffer->GetMappedRange().first(checked_cast<size_t>(allocationSize));
-        reservation.offsetInBuffer = 0;
-        reservation.buffer = stagingBuffer;
-        mStagingInFlight.Enqueue(std::move(stagingBuffer),
-                                 mDevice->GetQueue()->GetPendingCommandSerial());
-        return reservation;
+        mStagingInFlight.Enqueue(stagingBuffer, mDevice->GetQueue()->GetPendingCommandSerial());
+        return UploadReservation(mDevice, std::move(stagingBuffer), mappedData, 0);
     }
 
     // Request is small, we sub-allocate transiently in one of our ring buffers. The reservation
@@ -117,15 +140,11 @@ ResultOrError<UploadReservation> DynamicUploader::Reserve(uint64_t allocationSiz
 
     DAWN_ASSERT(targetRingBuffer->mStagingBuffer != nullptr);
 
-    UploadReservation reservation;
-    reservation.buffer = targetRingBuffer->mStagingBuffer;
-    reservation.mappedData = reservation.buffer
-                                 ->GetMappedRange(checked_cast<size_t>(startOffset),
-                                                  checked_cast<size_t>(alignedAllocationSize))
-                                 .first(checked_cast<size_t>(allocationSize));
-    reservation.offsetInBuffer = startOffset;
-
-    return reservation;
+    Span<std::byte> mappedData = targetRingBuffer->mStagingBuffer
+                                     ->GetMappedRange(checked_cast<size_t>(startOffset),
+                                                      checked_cast<size_t>(alignedAllocationSize))
+                                     .first(checked_cast<size_t>(allocationSize));
+    return UploadReservation(mDevice, targetRingBuffer->mStagingBuffer, mappedData, startOffset);
 }
 
 uint64_t DynamicUploader::StagingSizeFor(uint64_t alignedSize) const {

@@ -84,7 +84,6 @@ class SwapChainBase : public ApiObjectBase {
     wgpu::PredefinedColorSpace GetColorSpace() const;
     wgpu::ToneMappingMode GetToneMappingMode() const;
     Surface* GetSurface() const;
-    bool IsAttached() const;
     wgpu::BackendType GetBackendType() const;
 
     // The returned texture must match the swapchain descriptor exactly.
@@ -123,7 +122,6 @@ class SwapChainBase : public ApiObjectBase {
     SwapChainTextureInfo mCurrentTextureInfo;
 
     MaybeValError ValidatePresent() const;
-    MaybeValError ValidateGetCurrentTexture() const;
 
     // GetCurrentTextureImpl and PresentImpl are guaranteed to be called in an interleaved manner,
     // starting with GetCurrentTextureImpl.

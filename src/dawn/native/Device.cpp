@@ -56,6 +56,7 @@
 #include "src/dawn/native/BlitBufferToDepthStencil.h"
 #include "src/dawn/native/BlobCache.h"
 #include "src/dawn/native/Buffer.h"
+#include "src/dawn/native/BufferTextureCopyOversizedRow.h"
 #include "src/dawn/native/CacheRequest.h"
 #include "src/dawn/native/CacheResult.h"
 #include "src/dawn/native/ChainUtils.h"
@@ -353,8 +354,10 @@ DeviceBase::DeviceBase(AdapterBase* adapter,
     mLimits.texelCopyBufferRowAlignmentLimits =
         GetPhysicalDevice()->GetLimits().texelCopyBufferRowAlignmentLimits;
 
-    // Get hostMappedPointerLimits from physical device
-    mLimits.hostMappedPointerLimits = GetPhysicalDevice()->GetLimits().hostMappedPointerLimits;
+    // Preserve the adapter's alignment when no host-mapped pointer alignment was requested.
+    if (detail::IsLimitUndefined(mLimits.hostMappedPointerLimits.hostMappedPointerAlignment)) {
+        mLimits.hostMappedPointerLimits = GetPhysicalDevice()->GetLimits().hostMappedPointerLimits;
+    }
 
     // Handle maxXXXPerStage/maxXXXInStage.
     EnforceLimitSpecInvariants(&mLimits, effectiveFeatureLevel);
@@ -362,6 +365,7 @@ DeviceBase::DeviceBase(AdapterBase* adapter,
     if (mLimits.compat.maxStorageBuffersInFragmentStage < 1) {
         // If there is no storage buffer in fragment stage, UseBlitForB2T is not possible.
         mToggles.ForceSet(Toggle::UseBlitForB2T, false);
+        mToggles.ForceSet(Toggle::UseBlitForBGRA8UnormB2T, false);
     }
 
     mFormatTable = BuildFormatTable(this);
@@ -674,6 +678,14 @@ void DeviceBase::HandleError(std::unique_ptr<UnknownError> error,
 
         // TODO(crbug.com/42240994): Remove this once we no longer need the CallbackTaskManager.
         mQueue->HandleDeviceLoss();
+        return;
+    }
+
+    // If the device is already lost (Disconnecting, Disconnected, or Destroyed), squelch further
+    // errors. In particular, during Disconnecting (e.g. after an async backend execution error)
+    // or before a non-spontaneous device lost callback completes, mCallbackInfos has not yet been
+    // cleared.
+    if (IsLost()) {
         return;
     }
 
@@ -1737,9 +1749,7 @@ void DeviceBase::ApplyFeatures(const UnpackedPtr<DeviceDescriptor>& deviceDescri
     DAWN_ASSERT(GetPhysicalDevice()->SupportsAllRequiredFeatures(deviceDescriptor->requiredFeatures,
                                                                  mToggles));
 
-    for (wgpu::FeatureName feature : deviceDescriptor->requiredFeatures) {
-        mEnabledFeatures.EnableFeature(feature);
-    }
+    mEnabledFeatures = FeaturesSet::From(deviceDescriptor->requiredFeatures);
 
     // Handle features that implicitly enable other features.
     if (mEnabledFeatures.IsEnabled(Feature::TextureFormatsTier2)) {
@@ -2591,6 +2601,10 @@ PassTrackerID DeviceBase::GetNextPassTrackerID() {
     return PassTrackerID(mNextPassTrackerID++);
 }
 
+CmdRefsID DeviceBase::GetNextCmdRefsID() {
+    return CmdRefsID(mNextCmdRefsID++);
+}
+
 const CacheKey& DeviceBase::GetCacheKey() const {
     return mDeviceCacheKey;
 }
@@ -2703,15 +2717,43 @@ MaybeError DeviceBase::CopyFromStagingToTexture(BufferBase* source,
         IsToggleEnabled(Toggle::UseBlitForBufferToDepthTextureCopy)) {
         DAWN_TRY_CONTEXT(BlitStagingBufferToDepth(this, source, src, dst, copySizePixels),
                          "copying from staging buffer to depth aspect of %s using blit workaround.",
-                         dst.texture.Get());
+                         dst.texture);
     } else if (dst.aspect == Aspect::Stencil &&
                IsToggleEnabled(Toggle::UseBlitForBufferToStencilTextureCopy)) {
         DAWN_TRY_CONTEXT(
             BlitStagingBufferToStencil(this, source, src, dst, copySizePixels),
             "copying from staging buffer to stencil aspect of %s using blit workaround.",
-            dst.texture.Get());
+            dst.texture);
     } else {
-        DAWN_TRY(CopyFromStagingToTextureImpl(source, src, dst, copySizePixels));
+        // Even compact strides can exceed hardware multi-slice image pitch limits (e.g. a
+        // multi-layer 8192x8192 RGBA8 write is 256 MiB per slice, or 16384x8192 Depth16Unorm is
+        // 256 MiB per slice), so split here just like the command encoder does. Depth/stencil
+        // copies must cover whole subresources, which is guaranteed because
+        // maxTextureDimension1D/2D <= 16384 keeps every compact single-slice depth/stencil copy
+        // within per-row limits (so it only ever splits per slice).
+        const TypedTexelBlockInfo& blockInfo = GetBlockInfo(dst);
+        const BlockExtent3D blockCopySize = blockInfo.ToBlock(copySizePixels);
+        BufferCopy bufferCopy;
+        bufferCopy.buffer = source;
+        bufferCopy.offset = src.offset;
+        bufferCopy.blocksPerRow = blockInfo.BytesToBlocks(src.bytesPerRow);
+        bufferCopy.rowsPerImage = BlockCount{src.rowsPerImage};
+        DAWN_TRY(ForEachSplitBufferTextureCopyForOversizedRow(
+            bufferCopy, dst, blockCopySize, blockInfo,
+            [&](const BufferCopy& subBufferCopy, const TextureCopy& subTextureCopy,
+                const BlockExtent3D& subCopySize) -> MaybeError {
+                DAWN_ASSERT(!dst.texture->GetFormat().HasDepthOrStencil() ||
+                            (subCopySize.width == blockCopySize.width &&
+                             subCopySize.height == blockCopySize.height));
+                TexelCopyBufferLayout subLayout = {
+                    .offset = subBufferCopy.offset,
+                    .bytesPerRow =
+                        checked_cast<uint32_t>(blockInfo.ToBytes(subBufferCopy.blocksPerRow)),
+                    .rowsPerImage = dchecked_cast<uint32_t>(subBufferCopy.rowsPerImage),
+                };
+                return CopyFromStagingToTextureImpl(source, subLayout, subTextureCopy,
+                                                    blockInfo.ToTexel(subCopySize).ToExtent3D());
+            }));
     }
 
     return {};

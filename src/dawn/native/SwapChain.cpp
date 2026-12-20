@@ -217,10 +217,6 @@ Surface* SwapChainBase::GetSurface() const {
     return mSurface;
 }
 
-bool SwapChainBase::IsAttached() const {
-    return mAttached;
-}
-
 wgpu::BackendType SwapChainBase::GetBackendType() const {
     return GetDevice()->GetPhysicalDevice()->GetBackendType();
 }
@@ -232,13 +228,6 @@ MaybeValError SwapChainBase::ValidatePresent() const {
     DAWN_INVALID_IF(mCurrentTextureInfo.texture == nullptr,
                     "GetCurrentTexture was not called on %s this frame prior to calling Present.",
                     this->GetSurface());
-
-    return {};
-}
-
-MaybeValError SwapChainBase::ValidateGetCurrentTexture() const {
-    DAWN_TRY(GetDevice()->ValidateIsAlive());
-    DAWN_CHECK(mAttached);
 
     return {};
 }

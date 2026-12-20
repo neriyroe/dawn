@@ -8,8 +8,7 @@
           "--exclusive-device-type-preference=discrete,integrated",
           "--test-launcher-retry-limit=0",
           "--test-launcher-batch-limit=512",
-          "--gtest_filter=-*WebGPU_WebGPU_backend_on*",
-          "--assert-developer-mode"
+          "--gtest_filter=-*WebGPU_WebGPU_backend_on*"
         ],
         "merge": {
           "script": "//scripts/merge_scripts/true_noop_merge.py"
@@ -28,6 +27,7 @@
             "os": "Windows-10",
             "pool": "chromium.tests.gpu"
           },
+          "expiration": 21600,
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 2
         },
@@ -41,8 +41,7 @@
           "--exclusive-device-type-preference=discrete,integrated",
           "--test-launcher-retry-limit=0",
           "--test-launcher-batch-limit=512",
-          "--gtest_filter=-*WebGPU_WebGPU_backend_on*",
-          "--assert-developer-mode"
+          "--gtest_filter=-*WebGPU_WebGPU_backend_on*"
         ],
         "merge": {
           "script": "//scripts/merge_scripts/true_noop_merge.py"
@@ -61,6 +60,7 @@
             "os": "Windows-10",
             "pool": "chromium.tests.gpu"
           },
+          "expiration": 21600,
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 2
         },
@@ -74,8 +74,7 @@
           "--exclusive-device-type-preference=discrete,integrated",
           "--test-launcher-retry-limit=0",
           "--test-launcher-batch-limit=512",
-          "--gtest_filter=-*WebGPU_WebGPU_backend_on*",
-          "--assert-developer-mode"
+          "--gtest_filter=-*WebGPU_WebGPU_backend_on*"
         ],
         "merge": {
           "script": "//scripts/merge_scripts/true_noop_merge.py"
@@ -94,6 +93,7 @@
             "os": "Windows-10",
             "pool": "chromium.tests.gpu"
           },
+          "expiration": 21600,
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 2
         },
@@ -108,8 +108,7 @@
           "--exclusive-device-type-preference=discrete,integrated",
           "--test-launcher-retry-limit=0",
           "--test-launcher-batch-limit=512",
-          "--gtest_filter=-*WebGPU_WebGPU_backend_on*",
-          "--assert-developer-mode"
+          "--gtest_filter=-*WebGPU_WebGPU_backend_on*"
         ],
         "merge": {
           "script": "//scripts/merge_scripts/true_noop_merge.py"
@@ -128,6 +127,7 @@
             "os": "Windows-10",
             "pool": "chromium.tests.gpu"
           },
+          "expiration": 21600,
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 3
         },
@@ -141,8 +141,7 @@
           "--exclusive-device-type-preference=discrete,integrated",
           "--test-launcher-retry-limit=0",
           "--test-launcher-batch-limit=512",
-          "--gtest_filter=-*WebGPU_WebGPU_backend_on*",
-          "--assert-developer-mode"
+          "--gtest_filter=-*WebGPU_WebGPU_backend_on*"
         ],
         "merge": {
           "script": "//scripts/merge_scripts/true_noop_merge.py"
@@ -161,6 +160,7 @@
             "os": "Windows-10",
             "pool": "chromium.tests.gpu"
           },
+          "expiration": 21600,
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 2
         },
@@ -173,8 +173,7 @@
           "--exclusive-device-type-preference=discrete,integrated",
           "--test-launcher-retry-limit=0",
           "--test-launcher-batch-limit=512",
-          "--gtest_filter=-*WebGPU_WebGPU_backend_on*",
-          "--assert-developer-mode"
+          "--gtest_filter=-*WebGPU_WebGPU_backend_on*"
         ],
         "merge": {
           "script": "//scripts/merge_scripts/true_noop_merge.py"
@@ -193,6 +192,7 @@
             "os": "Windows-10",
             "pool": "chromium.tests.gpu"
           },
+          "expiration": 21600,
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 2
         },
@@ -206,8 +206,7 @@
           "--exclusive-device-type-preference=discrete,integrated",
           "--test-launcher-retry-limit=0",
           "--test-launcher-batch-limit=512",
-          "--gtest_filter=-*WebGPU_WebGPU_backend_on*",
-          "--assert-developer-mode"
+          "--gtest_filter=-*WebGPU_WebGPU_backend_on*"
         ],
         "merge": {
           "script": "//scripts/merge_scripts/true_noop_merge.py"
@@ -226,6 +225,7 @@
             "os": "Windows-10",
             "pool": "chromium.tests.gpu"
           },
+          "expiration": 21600,
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 3
         },
@@ -239,8 +239,7 @@
           "--exclusive-device-type-preference=discrete,integrated",
           "--test-launcher-retry-limit=0",
           "--test-launcher-batch-limit=512",
-          "--gtest_filter=-*WebGPU_WebGPU_backend_on*",
-          "--assert-developer-mode"
+          "--gtest_filter=-*WebGPU_WebGPU_backend_on*"
         ],
         "merge": {
           "script": "//scripts/merge_scripts/true_noop_merge.py"
@@ -259,6 +258,7 @@
             "os": "Windows-10",
             "pool": "chromium.tests.gpu"
           },
+          "expiration": 21600,
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 2
         },
@@ -290,6 +290,7 @@
             "os": "Windows-10",
             "pool": "chromium.tests.gpu"
           },
+          "expiration": 21600,
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com"
         },
         "test": "dawn_perf_tests",

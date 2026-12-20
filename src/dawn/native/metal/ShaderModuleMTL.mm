@@ -159,9 +159,7 @@ tint::msl::writer::ArrayLengthOptions GenerateArrayLengthOptions(const PipelineL
 }
 
 std::unordered_map<uint32_t, tint::msl::writer::ArgumentBufferInfo> GenerateArgumentBufferInfo(
-    SingleShaderStage stage,
     const PipelineLayout* layout,
-    const BindingInfoArray& moduleBindingInfo,
     bool useArgumentBuffers) {
     if (!useArgumentBuffers) {
         return {};
@@ -172,15 +170,11 @@ std::unordered_map<uint32_t, tint::msl::writer::ArgumentBufferInfo> GenerateArgu
     for (BindGroupIndex group : layout->GetBindGroupLayoutsMask()) {
         const BindGroupLayout* bgl = ToBackend(layout->GetBindGroupLayout(group));
 
-        MetalBufferIndex argumentBufferIdx, dynamicOffsetsBufferIdx;
-        std::tie(argumentBufferIdx, dynamicOffsetsBufferIdx) =
-            BindGroupIndexToArgumentBufferIndex(group);
-
         tint::msl::writer::ArgumentBufferInfo argumentBufferInfo{
-            .id = uint32_t{argumentBufferIdx},
-            .dynamic_buffer_id = uint32_t{dynamicOffsetsBufferIdx},
+            .id = uint32_t{BindGroupIndexToArgumentBufferIndex(group)},
         };
-        bgl->FillTintArgumentBufferInfo(argumentBufferInfo);
+        bgl->FillTintArgumentBufferInfo(layout->GetDynamicOffsetStartIndex(group),
+                                        argumentBufferInfo);
 
         info.insert({static_cast<uint32_t>(group), argumentBufferInfo});
     }
@@ -195,7 +189,6 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
     const PipelineLayout* layout,
     uint32_t sampleMask,
     const RenderPipeline* renderPipeline,
-    const BindingInfoArray& moduleBindingInfo,
     bool useStrictMath,
     const ImmediateMask& pipelineImmediateMask) {
     bool useArgumentBuffers = device->IsToggleEnabled(Toggle::MetalUseArgumentBuffers);
@@ -218,7 +211,7 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
         GenerateArrayLengthOptions(layout, stage);
 
     std::unordered_map<uint32_t, tint::msl::writer::ArgumentBufferInfo> argumentBufferInfo =
-        GenerateArgumentBufferInfo(stage, layout, moduleBindingInfo, useArgumentBuffers);
+        GenerateArgumentBufferInfo(layout, useArgumentBuffers);
 
     OptionalVertexPullingTransformConfig vertexPullingTransformConfig;
     if (stage == SingleShaderStage::Vertex &&
@@ -308,9 +301,19 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
     if (stage == SingleShaderStage::Compute) {
         req.tintOptions.non_constant_zero_offset = GetImmediateByteOffsetInPipeline(
             &ComputeImmediates::nonConstantZero, pipelineImmediateMask);
+        if (useArgumentBuffers) {
+            req.tintOptions.argument_buffers_dynamic_offsets_immediate_data_offset =
+                GetImmediateByteOffsetInPipelineIfAny(&ComputeImmediates::dynamicOffsets,
+                                                      pipelineImmediateMask);
+        }
     } else {
         req.tintOptions.non_constant_zero_offset = GetImmediateByteOffsetInPipeline(
             &RenderImmediates::nonConstantZero, pipelineImmediateMask);
+        if (useArgumentBuffers) {
+            req.tintOptions.argument_buffers_dynamic_offsets_immediate_data_offset =
+                GetImmediateByteOffsetInPipelineIfAny(&RenderImmediates::dynamicOffsets,
+                                                      pipelineImmediateMask);
+        }
     }
 
     req.tintOptions.use_argument_buffers = useArgumentBuffers;
@@ -334,8 +337,9 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
         device->IsToggleEnabled(Toggle::MetalReplaceWorkgroupBoolWithU32);
     req.tintOptions.workarounds.collapse_subgroup_min_max =
         device->IsToggleEnabled(Toggle::CollapseSubgroupMinMax);
-    req.tintOptions.workarounds.fix_u32_div_mod =
-        device->IsToggleEnabled(Toggle::MetalFixU32DivMod);
+    req.tintOptions.workarounds.guard_u32_div_mod = device->IsToggleEnabled(Toggle::GuardU32DivMod);
+    req.tintOptions.workarounds.polyfill_bool_vec_dynamic_load =
+        device->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
     req.tintOptions.workarounds.polyfill_bool_vec_dynamic_store =
         device->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicStore);
     req.tintOptions.workarounds.polyfill_extract_bits =
@@ -428,6 +432,22 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
             }
 
             auto msl = std::move(result->msl);
+            // Metal supports math_mode as both compiler option and as a pragma. We add the
+            // math_mode here as a string conditional on OSx version as the compiler option only
+            // exists for MacOS after 15. See the Metal 4 spec for more information.
+            // Note: this math_mode takes precedence over global flags provide to the compiler
+            // (including the deprecated fastMathEnabled compiler option).
+            std::string math_mode_heading;
+            // TODO(590907748): Fix AMD issues to disable fast math via the compiler option.
+            // TODO(590925143): Fix Intel issues to disable fast math via the compiler option.
+            // We can remove this pragma completely when all vendors are using the compiler option.
+            if (@available(macOS 15.0, iOS 18.0, *)) {
+                if (!gpu_info::IsApple(device->GetPhysicalDevice()->GetVendorId())) {
+                    math_mode_heading = "\n#pragma METAL fp math_mode(";
+                    math_mode_heading += r.useStrictMath ? "safe" : "relaxed";
+                    math_mode_heading += +")\n";
+                }
+            }
             // Metal uses Clang to compile the shader as C++14. Disable everything in the -Wall
             // category. -Wunused-variable in particular comes up a lot in generated code, and
             // some (old?) Metal drivers accidentally treat it as a MTLLibraryErrorCompileError
@@ -435,7 +455,8 @@ ResultOrUnknownError<CacheResult<MslCompilation>> TranslateToMSL(
             msl = R"(#ifdef __clang__
 #pragma clang diagnostic ignored "-Wall"
 #endif
-)" + msl;
+)" + math_mode_heading +
+                  msl;
 
             return MslCompilation{{
                 std::move(msl),
@@ -491,8 +512,8 @@ MaybeUnknownError ShaderModule::CreateFunction(SingleShaderStage stage,
     } else {
         DAWN_TRY_ASSIGN(cachedCompilation,
                         TranslateToMSL(GetDevice(), programmableStage, stage, layout, sampleMask,
-                                       renderPipeline, GetEntryPoint(entryPointName).bindings,
-                                       GetStrictMath().value_or(false), pipelineImmediateMask));
+                                       renderPipeline, GetStrictMath().value_or(false),
+                                       pipelineImmediateMask));
         mslCompilation = &*cachedCompilation;
     }
 
@@ -524,13 +545,19 @@ MaybeUnknownError ShaderModule::CreateFunction(SingleShaderStage stage,
     }
 #endif
 
+    // If possible we will use relaxed math as a pragma in the source rather than this fast math
+    // global compiler option. See crbug.com/425650181
     if (@available(macOS 15.0, iOS 18.0, *)) {
         // Default to relaxed math unless strict math is requested.
         // Using fast math can cause security issues due to assumptions about Inf/NaN.
-        if (GetStrictMath().value_or(false)) {
-            (*compileOptions).mathMode = MTLMathModeSafe;
-        } else {
-            (*compileOptions).mathMode = MTLMathModeRelaxed;
+        // TODO(590907748): Fix issues for AMD that prevented disabling fast math.
+        // TODO(590925143): Fix issues for Intel that prevented disabling fast math.
+        if (gpu_info::IsApple(ToBackend(GetDevice())->GetPhysicalDevice()->GetVendorId())) {
+            if (GetStrictMath().value_or(false)) {
+                (*compileOptions).mathMode = MTLMathModeSafe;
+            } else {
+                (*compileOptions).mathMode = MTLMathModeRelaxed;
+            }
         }
     } else {
 // Always disable fast math on older OS versions since there is no way to enable relaxed math.
@@ -538,7 +565,13 @@ MaybeUnknownError ShaderModule::CreateFunction(SingleShaderStage stage,
 // minimum support macOS version is macOS 15.0.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        (*compileOptions).fastMathEnabled = false;
+        // TODO(590907748): Fix issues for AMD that prevented disabling fast math.
+        // TODO(590925143): Fix issues for Intel that prevented disabling fast math.
+        if (gpu_info::IsApple(ToBackend(GetDevice())->GetPhysicalDevice()->GetVendorId())) {
+            (*compileOptions).fastMathEnabled = false;
+        } else {
+            (*compileOptions).fastMathEnabled = !GetStrictMath().value_or(false);
+        }
 #pragma clang diagnostic pop
     }
 

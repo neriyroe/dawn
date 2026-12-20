@@ -101,23 +101,44 @@
             //* Native container converted to a Kotlin container.
             jobjectArray {{ output }} = env->NewObjectArray(
                     {{ size }}, classes->{{ member.type.name.camelCase() }}, 0);
-            for (int idx = 0; idx != {{ size }}; idx++) {
-                {{ convert_to_kotlin(input + '[idx]', 'element', None, {'type': member.type})  | indent(4) }}
-                env->SetObjectArrayElement({{ output }}, idx, element);
-                env->DeleteLocalRef(element);
+            if ({{ output }} != nullptr) {
+                for (int idx = 0; idx != {{ size }}; idx++) {
+                    {{ convert_to_kotlin(input + '[idx]', 'element', None, {'type': member.type}) | indent(8) }}
+                    if (env->ExceptionCheck()) {
+                        env->DeleteLocalRef(element);
+                        break;
+                    }
+                    env->SetObjectArrayElement({{ output }}, idx, element);
+                    env->DeleteLocalRef(element);
+                    if (env->ExceptionCheck()) {
+                        break;
+                    }
+                }
             }
         {% elif member.type.category == 'enum' or member.type.name.get() in ['int', 'int32_t', 'uint32_t'] %}
             jintArray {{ output }} = env->NewIntArray({{ size }});
-            {{'    '}}env->SetIntArrayRegion({{ output }}, 0, {{ size }}, reinterpret_cast<const jint *>({{ input }}));
+            if ({{ output }} != nullptr) {
+                env->SetIntArrayRegion({{ output }}, 0, {{ size }}, reinterpret_cast<const jint *>({{ input }}));
+            }
         {% elif member.type.name.get() == 'float' %}
             jfloatArray {{ output }} = env->NewFloatArray({{ size }});
-            {{'    '}}env->SetFloatArrayRegion({{ output }}, 0, {{ size }}, reinterpret_cast<const jfloat *>({{ input }}));
+            if ({{ output }} != nullptr) {
+                env->SetFloatArrayRegion({{ output }}, 0, {{ size }}, reinterpret_cast<const jfloat *>({{ input }}));
+            }
         {% elif member.type.name.get() == 'char' and member.annotation == 'const*const*' %}
             jobjectArray {{ output }} = env->NewObjectArray({{ size }}, classes->stringClass, nullptr);
-            for (int idx = 0; idx != {{ size }}; idx++) {
-                jstring element = env->NewStringUTF({{ input }}[idx]);
-                env->SetObjectArrayElement({{ output }}, idx, element);
-                env->DeleteLocalRef(element);
+            if ({{ output }} != nullptr) {
+                for (int idx = 0; idx != {{ size }}; idx++) {
+                    jstring element = {{ input }}[idx] ? env->NewStringUTF({{ input }}[idx]) : nullptr;
+                    if (env->ExceptionCheck()) {
+                        break;
+                    }
+                    env->SetObjectArrayElement({{ output }}, idx, element);
+                    env->DeleteLocalRef(element);
+                    if (env->ExceptionCheck()) {
+                        break;
+                    }
+                }
             }
         {% else %}
             {{ unreachable_code('Unsupported array type in convert_to_kotlin: ' ~ member.type.name.get()) }}
@@ -137,3 +158,48 @@
     {% endif %}
 {% endmacro %}
 
+//* The predicate macros below render 'true' or nothing, so that templates can use them directly
+//* as a condition.
+
+//* Whether `member` is converted as an array: a container or a fixed-size array longer than 1.
+{%- macro member_is_array(member) -%}
+    {{- 'true' if member.length and (member.length != 'constant' or member.constant_length != 1) else '' -}}
+{%- endmacro %}
+
+//* Whether the Kotlin -> native conversion of `member` leaves a JNI local reference that the
+//* caller must delete. A single `string view` (jstring) is not one of them: JNIContext keeps it
+//* in mStringsToRelease until ~JNIContext() calls ReleaseStringUTFChars.
+{%- macro member_needs_k2n_local_release(member) -%}
+    {%- if member_is_array(member) -%}
+        true
+    {%- elif member.type.name.get() != 'string view' and member.type.category in ['callback function', 'function pointer', 'kotlin type', 'object', 'structure'] -%}
+        true
+    {%- endif -%}
+{%- endmacro %}
+
+//* Whether convert_to_kotlin() declares a JNI local reference for `member` that ToKotlin must
+//* delete: arrays and object or structure members. `kotlin type` and inlined `chained_struct`
+//* members pass nullptr without declaring a local.
+{%- macro member_needs_n2k_local_release(member) -%}
+    {%- if member.chained_struct is not defined and member.type.category != 'kotlin type' and (member_is_array(member) or member.type.category in ['object', 'structure']) -%}
+        true
+    {%- endif -%}
+{%- endmacro %}
+
+//* Whether JNIClasses keeps a global jclass for `entity`. A structure only needs one when a
+//* native -> Kotlin conversion constructs it.
+{%- macro needs_global_clz(entity) -%}
+    {{- 'true' if entity.category != 'structure' or entity.needs_n2k else '' -}}
+{%- endmacro %}
+
+//* Whether the JNIClasses constructor needs a local jclass for the structure `entity`, to look
+//* up its getter method IDs or the field IDs of its "extra_jni_fields" addin (dawn_kotlin.json).
+{%- macro needs_local_clz(entity) -%}
+    {%- if entity.category == 'structure' and not entity.needs_n2k -%}
+        {%- if entity.needs_k2n and ((kotlin_record_members(entity.members) | list) or chain_children[entity.name.get()]) -%}
+            true
+        {%- elif entity.extra_jni_fields | default([]) -%}
+            true
+        {%- endif -%}
+    {%- endif -%}
+{%- endmacro %}

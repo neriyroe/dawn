@@ -612,13 +612,6 @@ TEST_P(TextureFormatTest, RGBA8Unorm) {
 
 // Test the BGRA8Unorm format
 TEST_P(TextureFormatTest, BGRA8Unorm) {
-    // Intel's implementation of BGRA on ES is broken: it claims to support
-    // GL_EXT_texture_format_BGRA8888, but won't accept GL_BGRA or GL_BGRA8_EXT as internalFormat.
-    DAWN_SUPPRESS_TEST_IF(IsIntel() && IsOpenGLES() && IsLinux());
-
-    // TODO(crbug.com/dawn/2295): diagnose this failure on Pixel 4 OpenGLES
-    DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
-
     uint8_t maxValue = std::numeric_limits<uint8_t>::max();
     std::vector<uint8_t> textureData = {maxValue, 1, 0, maxValue};
     std::vector<float> uncompressedData = {0.0f, 1.0f / maxValue, 1.0f, 1.0f};
@@ -983,6 +976,75 @@ TEST_P(TextureFormatTest, RG11B10Ufloat) {
             {wgpu::TextureFormat::RG11B10Ufloat, 4, TextureComponentType::Float, 4},
             uncompressedData, textureData, new ExpectRG11B10Ufloat(textureData));
     }
+}
+
+// Test finite HDR rendering, blending, 4x multisampling, and resolve for RG11B10Ufloat.
+TEST_P(TextureFormatTest, RG11B10UfloatRenderBlendMultisampleResolve) {
+    if (IsOpenGL() || IsOpenGLES()) {
+        EXPECT_TRUE(IsRG11B10UfloatRenderableSupported());
+    }
+    DAWN_TEST_UNSUPPORTED_IF(!IsRG11B10UfloatRenderableSupported());
+    // TODO(crbug.com/522869943): multisample.mask produces incorrect result on Pixel 10 Vulkan.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
+    constexpr wgpu::TextureFormat kFormat = wgpu::TextureFormat::RG11B10Ufloat;
+
+    wgpu::TextureDescriptor msaaDesc;
+    msaaDesc.size = {1, 1, 1};
+    msaaDesc.sampleCount = 4;
+    msaaDesc.format = kFormat;
+    msaaDesc.usage = wgpu::TextureUsage::RenderAttachment;
+    wgpu::Texture msaaTexture = device.CreateTexture(&msaaDesc);
+
+    wgpu::TextureDescriptor resolveDesc;
+    resolveDesc.size = {1, 1, 1};
+    resolveDesc.format = kFormat;
+    resolveDesc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
+    wgpu::Texture resolveTexture = device.CreateTexture(&resolveDesc);
+
+    utils::ComboRenderPipelineDescriptor pipelineDesc;
+    pipelineDesc.vertex.module = utils::CreateShaderModule(device, R"(
+        @vertex fn main(@builtin(vertex_index) idx : u32) -> @builtin(position) vec4f {
+            var pos = array(vec2f(-3.0, -1.0), vec2f(3.0, -1.0), vec2f(0.0, 3.0));
+            return vec4f(pos[idx], 0.0, 1.0);
+        })");
+    pipelineDesc.cFragment.module = utils::CreateShaderModule(device, R"(
+        @fragment fn main() -> @location(0) vec4f {
+            return vec4f(1.0, 0.5, 1.0, 1.0);
+        })");
+    pipelineDesc.multisample.count = 4;
+    pipelineDesc.multisample.mask = 0x3;
+    pipelineDesc.cTargets[0].format = kFormat;
+    pipelineDesc.cTargets[0].blend = &pipelineDesc.cBlends[0];
+    pipelineDesc.cBlends[0].color.operation = wgpu::BlendOperation::Add;
+    pipelineDesc.cBlends[0].color.srcFactor = wgpu::BlendFactor::One;
+    pipelineDesc.cBlends[0].color.dstFactor = wgpu::BlendFactor::One;
+    pipelineDesc.cBlends[0].alpha.operation = wgpu::BlendOperation::Add;
+    pipelineDesc.cBlends[0].alpha.srcFactor = wgpu::BlendFactor::One;
+    pipelineDesc.cBlends[0].alpha.dstFactor = wgpu::BlendFactor::One;
+    wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&pipelineDesc);
+
+    utils::ComboRenderPassDescriptor renderPassDesc({msaaTexture.CreateView()});
+    renderPassDesc.cColorAttachments[0].resolveTarget = resolveTexture.CreateView();
+    renderPassDesc.cColorAttachments[0].loadOp = wgpu::LoadOp::Clear;
+    renderPassDesc.cColorAttachments[0].clearValue = {0.5, 0.25, 1.0, 1.0};
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&renderPassDesc);
+    pass.SetPipeline(pipeline);
+    pass.Draw(3);
+    pass.End();
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    // 2 samples stay at clear (0.5, 0.25, 1.0) and 2 samples receive One+One blend
+    // (0.5+1.0, 0.25+0.5, 1.0+1.0) = (1.5, 0.75, 2.0), resolving to (1.0, 0.5, 1.5):
+    // R (11-bit): 1.0 -> exp=15 (0x3C0), mant=0   (0x00) -> 0x3C0
+    // G (11-bit): 0.5 -> exp=14 (0x380), mant=0   (0x00) -> 0x380
+    // B (10-bit): 1.5 -> exp=15 (0x1E0), mant=1/2 (0x10) -> 0x1F0
+    constexpr uint32_t kExpectedPacked = 0x3C0u | (0x380u << 11) | (0x1F0u << 22);
+    EXPECT_TEXTURE_EQ(kExpectedPacked, resolveTexture, {0, 0});
 }
 
 // Test the RGB9E5Ufloat format

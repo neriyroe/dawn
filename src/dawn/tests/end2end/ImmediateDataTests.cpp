@@ -27,8 +27,10 @@
 
 #include <array>
 #include <limits>
+#include <string>
 #include <vector>
 
+#include "absl/strings/str_format.h"
 #include "src/dawn/common/Math.h"
 #include "src/dawn/tests/DawnTest.h"
 #include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
@@ -42,6 +44,20 @@ constexpr uint32_t kRTSize = 1;
 
 class ImmediateDataTests : public DawnTest {
   protected:
+    void GetRequiredLimits(const dawn::utils::ComboLimits& supported,
+                           dawn::utils::ComboLimits& required) override {
+        // In the "MaxedOut" tests we'll use as many immediates, uniform/storage bindings, and
+        // dynamic buffer offsets as possible.
+        required.maxImmediateSize = supported.maxImmediateSize;
+        required.maxUniformBuffersPerShaderStage = supported.maxUniformBuffersPerShaderStage;
+        required.maxStorageBuffersPerShaderStage = supported.maxStorageBuffersPerShaderStage;
+        required.maxDynamicUniformBuffersPerPipelineLayout =
+            supported.maxDynamicUniformBuffersPerPipelineLayout;
+        required.maxDynamicStorageBuffersPerPipelineLayout =
+            supported.maxDynamicStorageBuffersPerPipelineLayout;
+        required.maxStorageBuffersInFragmentStage = supported.maxStorageBuffersInFragmentStage;
+    }
+
     void SetUp() override {
         DawnTest::SetUp();
 
@@ -132,15 +148,14 @@ class ImmediateDataTests : public DawnTest {
         return utils::MakeBindGroup(device, CreateBindGroupLayout(), {{0, mStorageBuffer}});
     }
 
+    void TestMaxedOutUserAndInternalImmediates(bool isRender);
+
     wgpu::ShaderModule mShaderModule;
     wgpu::Buffer mStorageBuffer;
 };
 
 // ImmediateData has been uploaded successfully.
 TEST_P(ImmediateDataTests, BasicRenderPipeline) {
-    // TODO(crbug.com/479563279): diagnose failures on Pixel 4 OpenGLES
-    DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
-
     wgpu::RenderPipeline pipeline = CreateRenderPipeline();
     utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
 
@@ -163,9 +178,6 @@ TEST_P(ImmediateDataTests, BasicRenderPipeline) {
 
 // Test separately-declared immediate vars of different sizes in frag and vert shaders.
 TEST_P(ImmediateDataTests, FragAndVertSeparateImmediateVars) {
-    // TODO(crbug.com/479563279): diagnose failures on Pixel 4 OpenGLES
-    DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
-
     mShaderModule = utils::CreateShaderModule(device, R"(
         var<immediate> v_imm: vec2f;
         var<immediate> f_imm: mat4x4f;
@@ -231,11 +243,56 @@ TEST_P(ImmediateDataTests, FragAndVertSeparateImmediateVars) {
     EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(51, 102, 153, 255), renderPass.color, 0, 0);
 }
 
+// Test that a vertex shader reading an immediate at a higher index than the fragment shader works,
+// including partial updates to only the vertex shader's immediate slot (crbug.com/479563279).
+TEST_P(ImmediateDataTests, VertexImmediateAtHigherIndexThanFragment) {
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        struct Imm {
+            fragVal: f32,
+            vertVal: f32,
+        };
+        var<immediate> imm: Imm;
+
+        struct VsOut {
+            @builtin(position) pos: vec4f,
+            @location(0) r: f32,
+        };
+
+        @vertex fn vs() -> VsOut {
+            return VsOut(vec4f(0.0, 0.0, 0.0, 1.0), imm.vertVal);
+        }
+
+        @fragment fn fs(@location(0) r: f32) -> @location(0) vec4f {
+            return vec4f(r, imm.fragVal, 0.0, 1.0);
+        }
+    )");
+
+    utils::ComboRenderPipelineDescriptor pDesc;
+    pDesc.vertex.module = module;
+    pDesc.primitive.topology = wgpu::PrimitiveTopology::PointList;
+    pDesc.cFragment.module = module;
+    pDesc.cFragment.targetCount = 1;
+    wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&pDesc);
+
+    std::array<float, 2> initialData = {1.0f, 0.0f};
+    float updatedVertVal = 1.0f;
+    utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
+    wgpu::CommandEncoder commandEncoder = device.CreateCommandEncoder();
+    wgpu::RenderPassEncoder pass = commandEncoder.BeginRenderPass(&renderPass.renderPassInfo);
+    pass.SetPipeline(pipeline);
+    pass.SetImmediates(0, initialData.data(), initialData.size() * sizeof(float));
+    pass.Draw(1);
+    pass.SetImmediates(sizeof(float), &updatedVertVal, sizeof(float));
+    pass.Draw(1);
+    pass.End();
+    wgpu::CommandBuffer commands = commandEncoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8::kYellow, renderPass.color, 0, 0);
+}
+
 // Test that SetImmediates works in RenderBundle.
 TEST_P(ImmediateDataTests, SetImmediatesInRenderBundle) {
-    // TODO(crbug.com/479563279): diagnose failures on Pixel 4 OpenGLES
-    DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
-
     wgpu::RenderPipeline pipeline = CreateRenderPipeline();
     utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
 
@@ -266,9 +323,6 @@ TEST_P(ImmediateDataTests, SetImmediatesInRenderBundle) {
 
 // Test that SetImmediates works after ExecuteBundles.
 TEST_P(ImmediateDataTests, SetImmediatesAfterExecuteBundles) {
-    // TODO(crbug.com/479563279): diagnose failures on Pixel 4 OpenGLES
-    DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
-
     wgpu::RenderPipeline pipeline = CreateRenderPipeline();
     utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
 
@@ -325,11 +379,52 @@ TEST_P(ImmediateDataTests, BasicComputePipeline) {
     EXPECT_BUFFER_U32_RANGE_EQ(immediateData.data(), mStorageBuffer, 0, immediateData.size());
 }
 
+TEST_P(ImmediateDataTests, IndirectDispatchPreservesUserImmediates) {
+    wgpu::ComputePipelineDescriptor pipelineDesc;
+    pipelineDesc.compute.module = utils::CreateShaderModule(device, R"(
+        struct Data {
+            values0: vec4u,
+            values1: vec4u,
+            values2: vec4u,
+            values3: vec4u,
+        }
+        var<immediate> data: Data;
+        @group(0) @binding(0) var<storage, read_write> output: Data;
+
+        @compute @workgroup_size(1) fn main() {
+            output = data;
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pipelineDesc);
+
+    const std::array<uint32_t, 16> immediateData = {100, 101, 102, 103, 104, 105, 106, 107,
+                                                    108, 109, 110, 111, 112, 113, 114, 115};
+    wgpu::BufferDescriptor bufferDesc;
+    bufferDesc.size = sizeof(immediateData);
+    bufferDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer output = device.CreateBuffer(&bufferDesc);
+    wgpu::BindGroup bindGroup =
+        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, output}});
+
+    const std::array<uint32_t, 3> workgroups = {1, 1, 1};
+    wgpu::Buffer indirectBuffer = utils::CreateBufferFromData(
+        device, workgroups.data(), sizeof(workgroups), wgpu::BufferUsage::Indirect);
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bindGroup);
+    pass.SetImmediates(0, immediateData.data(), sizeof(immediateData));
+    pass.DispatchWorkgroupsIndirect(indirectBuffer, 0);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_BUFFER_U32_RANGE_EQ(immediateData.data(), output, 0, immediateData.size());
+}
+
 // SetImmediates with offset on immediate data range.
 TEST_P(ImmediateDataTests, SetImmediatesWithRangeOffset) {
-    // TODO(crbug.com/479563279): diagnose failures on Pixel 4 OpenGLES
-    DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
-
     constexpr uint32_t kHalfImmediateDataSize = 8;
     // Render Pipeline
     {
@@ -381,9 +476,6 @@ TEST_P(ImmediateDataTests, SetImmediatesWithRangeOffset) {
 // SetImmediates should upload dirtied, latest contents between pipeline switches before draw or
 // dispatch.
 TEST_P(ImmediateDataTests, SetImmediatesMultipleTimes) {
-    // TODO(crbug.com/479563279): diagnose failures on Pixel 4 OpenGLES
-    DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
-
     // Render Pipeline
     {
         wgpu::RenderPipeline pipeline = CreateRenderPipeline();
@@ -493,6 +585,95 @@ TEST_P(ImmediateDataTests, UsingImmediateDataDontAffectClampFragDepth) {
     EXPECT_PIXEL_FLOAT_EQ(0.5f, depthTexture, 0, 0);
 }
 
+// Test that a render pipeline using user immediate data, @builtin(frag_depth), and dynamic control
+// flow works properly alongside internal immediate slots (clampFragDepth + nonConstantZero).
+// See https://crbug.com/589368929.
+TEST_P(ImmediateDataTests, FragDepthWithUserImmediateAndControlFlow) {
+    // TODO(crbug.com/473870505): [Capture] support depth/stencil and multi-planar textures.
+    DAWN_SUPPRESS_TEST_IF(IsCaptureReplayCheckingEnabled());
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        var<immediate> mode: u32;
+
+        struct FsOut {
+            @location(0) color: vec4f,
+            @builtin(frag_depth) depth: f32,
+        }
+
+        @vertex fn vs() -> @builtin(position) vec4f {
+            return vec4f(0.0, 0.0, 0.5, 1.0);
+        }
+
+        @fragment fn fs() -> FsOut {
+            var out: FsOut;
+            if (mode != 0u) {
+                out.color = vec4f(0.0, 1.0, 0.0, 1.0);
+            } else {
+                out.color = vec4f(1.0, 0.0, 0.0, 1.0);
+            }
+            switch (mode) {
+                case 1u: {
+                    out.depth = 1.0;
+                }
+                default: {
+                    out.depth = 0.25;
+                }
+            }
+            return out;
+        }
+    )");
+
+    wgpu::PipelineLayoutDescriptor plDesc = {};
+    plDesc.immediateSize = 4;
+    wgpu::PipelineLayout layout = device.CreatePipelineLayout(&plDesc);
+
+    constexpr wgpu::TextureFormat kDepthFormat = wgpu::TextureFormat::Depth32Float;
+    utils::ComboRenderPipelineDescriptor pDesc;
+    pDesc.layout = layout;
+    pDesc.vertex.module = module;
+    pDesc.primitive.topology = wgpu::PrimitiveTopology::PointList;
+    pDesc.cFragment.module = module;
+    pDesc.cFragment.targetCount = 1;
+    pDesc.cTargets[0].format = wgpu::TextureFormat::RGBA8Unorm;
+
+    wgpu::DepthStencilState* pDescDS = pDesc.EnableDepthStencil(kDepthFormat);
+    pDescDS->depthWriteEnabled = wgpu::OptionalBool::True;
+    pDescDS->depthCompare = wgpu::CompareFunction::Always;
+    wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&pDesc);
+
+    wgpu::TextureDescriptor colorDesc = {};
+    colorDesc.size = {1, 1};
+    colorDesc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
+    colorDesc.format = wgpu::TextureFormat::RGBA8Unorm;
+    wgpu::Texture colorTexture = device.CreateTexture(&colorDesc);
+
+    wgpu::TextureDescriptor depthDesc = {};
+    depthDesc.size = {1, 1};
+    depthDesc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
+    depthDesc.format = kDepthFormat;
+    wgpu::Texture depthTexture = device.CreateTexture(&depthDesc);
+
+    utils::ComboRenderPassDescriptor renderPassDesc({colorTexture.CreateView()},
+                                                    depthTexture.CreateView());
+    renderPassDesc.cDepthStencilAttachmentInfo.stencilLoadOp = wgpu::LoadOp::Undefined;
+    renderPassDesc.cDepthStencilAttachmentInfo.stencilStoreOp = wgpu::StoreOp::Undefined;
+
+    uint32_t mode = 1u;
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&renderPassDesc);
+    pass.SetViewport(0, 0, 1, 1, 0.0, 0.5);
+    pass.SetPipeline(pipeline);
+    pass.SetImmediates(0, &mode, sizeof(mode));
+    pass.Draw(1);
+    pass.End();
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8::kGreen, colorTexture, 0, 0);
+    EXPECT_PIXEL_FLOAT_EQ(0.5f, depthTexture, 0, 0);
+}
+
 // Test that vertex_index (supported by internal immediates)
 // works fine when the immediates are unused and optimized out by the driver.
 TEST_P(ImmediateDataTests, VertexIndexOptimizedOut) {
@@ -532,6 +713,50 @@ TEST_P(ImmediateDataTests, VertexIndexOptimizedOut) {
     queue.Submit(1, &commands);
 
     EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8(255, 255, 255, 255), renderPass.color, 0, 0);
+}
+
+// Test that vertex_index (supported by internal immediates) works fine when it is unused and
+// optimized out by the driver, while user immediates remain active so the immediate uniform array
+// is partially trimmed rather than completely eliminated.
+TEST_P(ImmediateDataTests, VertexIndexOptimizedOutWithUserImmediate) {
+    DAWN_SUPPRESS_TEST_IF(IsCaptureReplayCheckingEnabled());
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        var<immediate> color : vec4f;
+
+        fn v(index : u32) -> vec4f {
+            return vec4f(0.0, 0.0, 0.0, 1.0);
+        }
+        @vertex fn vs(@builtin(vertex_index) index : u32) -> @builtin(position) vec4f {
+            return v(index);
+        }
+
+        @fragment fn fs() -> @location(0) vec4f {
+            return color;
+        }
+    )");
+
+    utils::ComboRenderPipelineDescriptor pDesc;
+    pDesc.vertex.module = module;
+    pDesc.primitive.topology = wgpu::PrimitiveTopology::PointList;
+    pDesc.cFragment.module = module;
+    pDesc.cFragment.targetCount = 1;
+
+    wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&pDesc);
+
+    std::array<float, 4> immediateData = {0.0f, 1.0f, 0.0f, 1.0f};
+    utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
+    wgpu::CommandEncoder commandEncoder = device.CreateCommandEncoder();
+    wgpu::RenderPassEncoder renderPassEncoder =
+        commandEncoder.BeginRenderPass(&renderPass.renderPassInfo);
+    renderPassEncoder.SetPipeline(pipeline);
+    renderPassEncoder.SetImmediates(0, immediateData.data(), immediateData.size() * sizeof(float));
+    renderPassEncoder.Draw(3);
+    renderPassEncoder.End();
+    wgpu::CommandBuffer commands = commandEncoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8::kGreen, renderPass.color, 0, 0);
 }
 
 // SetImmediates Multiple times should upload dirtied, latest contents.
@@ -639,9 +864,6 @@ TEST_P(ImmediateDataTests, SetImmediatesWithPipelineSwitch) {
 
 // Test that SetImmediates works with multiple ExecuteBundles calls.
 TEST_P(ImmediateDataTests, SetImmediatesInMultipleExecuteBundles) {
-    // TODO(crbug.com/479563279): diagnose failures on Pixel 4 OpenGLES
-    DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
-
     wgpu::RenderPipeline pipeline = CreateRenderPipeline();
     utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
 
@@ -686,9 +908,6 @@ TEST_P(ImmediateDataTests, SetImmediatesInMultipleExecuteBundles) {
 // Test that RenderBundle immediate state is not affected by previous SetImmediates state in
 // RenderPass.
 TEST_P(ImmediateDataTests, BundlesDontCarePreviousImmediatesState) {
-    // TODO(crbug.com/479563279): diagnose failures on Pixel 4 OpenGLES
-    DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsAndroid() && IsQualcomm());
-
     wgpu::RenderPipeline pipeline = CreateRenderPipeline();
     utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
 
@@ -1042,6 +1261,516 @@ TEST_P(ImmediateDataTests, ComputeVec3UserImmediateWithNumWorkgroups) {
     EXPECT_BUFFER_U32_RANGE_EQ(expectedUserImm.data(), output, 0, expectedUserImm.size());
     EXPECT_BUFFER_U32_RANGE_EQ(expectedNumWorkgroups.data(), output, 16,
                                expectedNumWorkgroups.size());
+}
+
+void ImmediateDataTests::TestMaxedOutUserAndInternalImmediates(bool isRender) {
+    const auto& limits = GetSupportedLimits();
+    const uint32_t numImmediates = limits.maxImmediateSize / sizeof(uint32_t);
+    const uint32_t numUniforms = limits.maxUniformBuffersPerShaderStage;
+    const uint32_t numStorage =
+        isRender ? limits.maxStorageBuffersInFragmentStage : limits.maxStorageBuffersPerShaderStage;
+
+    constexpr uint32_t kStride = 256;
+    constexpr uint32_t kStrideU32 = kStride / sizeof(uint32_t);
+
+    // Create one input buffer that we'll bind many times, at different offsets, as uniform/storage.
+    const size_t numBufferBindings = numUniforms + numStorage;
+    std::vector<uint32_t> inputBufferData(numBufferBindings * kStrideU32, 0);
+    for (size_t k = 0; k < numBufferBindings; ++k) {
+        inputBufferData[k * kStrideU32] = k + 1;
+    }
+    wgpu::Buffer inputBuffer = utils::CreateBufferFromData(
+        device, inputBufferData.data(), inputBufferData.size() * sizeof(uint32_t),
+        wgpu::BufferUsage::Uniform | wgpu::BufferUsage::Storage);
+
+    wgpu::BufferDescriptor outputBufferDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = 2ULL * kStride,
+    };
+    wgpu::Buffer outputBuffer = device.CreateBuffer(&outputBufferDesc);
+
+    // We'll create two bind groups, one for uniform and one for storage. The only reason to use two
+    // is to exercise packing logic for buffers into the buffer lengths array.
+    std::vector<wgpu::BindGroupLayoutEntry> bgl0Entries;
+    std::vector<wgpu::BindGroupEntry> bg0Entries;
+    std::vector<uint32_t> bg0DynamicOffsets;
+
+    const wgpu::ShaderStage storageStages =
+        isRender ? wgpu::ShaderStage::Fragment : wgpu::ShaderStage::Compute;
+
+    // @group(1) @binding(0) is the output storage buffer. Input storage buffers start at 1.
+    std::vector<wgpu::BindGroupLayoutEntry> bgl1Entries = {
+        {
+            .binding = 0,
+            .visibility = storageStages,
+            .buffer = {.type = wgpu::BufferBindingType::Storage, .hasDynamicOffset = true},
+        },
+    };
+    std::vector<wgpu::BindGroupEntry> bg1Entries = {
+        {.binding = 0, .buffer = outputBuffer, .size = 4ULL * sizeof(uint32_t)},
+    };
+    std::vector<uint32_t> bg1DynamicOffsets = {kStride};
+
+    // Loop up to the limits, accumulating:
+    // - Shader snippets
+    // - Immediate data to upload
+    // - Expected output values to test at the end
+
+    std::string userImmediatesMembers;
+    std::string bindingDeclarations;
+    std::string body;
+    std::vector<uint32_t> userImmediates(numImmediates);
+    uint32_t expectedUserImmediatesSum = 0;
+    uint32_t expectedUniformAndStorageBufferValuesSum = 0;
+    uint32_t expectedBufferLengthsSum = 0;
+
+    // User immediates.
+    for (uint32_t i = 0; i < numImmediates; ++i) {
+        userImmediatesMembers += absl::StrFormat("v%u : u32,\n", i);
+        body += absl::StrFormat("userImmediatesSum += userImm.v%u;\n", i);
+        userImmediates[i] = i + 1;
+        expectedUserImmediatesSum += userImmediates[i];
+    }
+
+    // Uniform buffers.
+    for (uint32_t i = 0; i < numUniforms; ++i) {
+        bool isDynamic = i < limits.maxDynamicUniformBuffersPerPipelineLayout;
+        uint32_t binding = i;
+        uint32_t offset = i * kStride;
+        bindingDeclarations +=
+            absl::StrFormat("@group(0) @binding(%u) var<uniform> u%u : u32;\n", binding, binding);
+        // In the render pipeline test, the first uniform will be accessed from the vertex shader
+        // instead (this is hardcoded in the shader below).
+        if (!isRender || binding > 0) {
+            body += absl::StrFormat("uniformAndStorageValuesSum += u%u;\n", binding);
+        }
+        bgl0Entries.push_back({
+            .binding = binding,
+            .visibility = isRender ? (wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment)
+                                   : wgpu::ShaderStage::Compute,
+            .buffer = {.type = wgpu::BufferBindingType::Uniform, .hasDynamicOffset = isDynamic},
+        });
+        bg0Entries.push_back({
+            .binding = binding,
+            .buffer = inputBuffer,
+            .size = 16,
+        });
+        // Same offset will be applied regardless, but may be static or dynamic.
+        if (isDynamic) {
+            bg0DynamicOffsets.push_back(offset);
+        } else {
+            bg0Entries.back().offset = offset;
+        }
+        expectedUniformAndStorageBufferValuesSum += i + 1;
+    }
+
+    // Storage buffers. (Binding 0 is the output, so here start at 1.)
+    for (uint32_t i = 1; i < numStorage; ++i) {
+        bool isDynamic = i < limits.maxDynamicStorageBuffersPerPipelineLayout;
+        uint32_t slot = numUniforms + i;
+        uint32_t offset = slot * kStride;
+        uint32_t binding = i;
+        uint32_t arrayLength = i + 1;
+
+        bindingDeclarations += absl::StrFormat(
+            "@group(1) @binding(%u) var<storage, read> s%u : array<u32>;\n", binding, binding);
+        body += absl::StrFormat(
+            R"(
+                uniformAndStorageValuesSum += s%u[0];
+                bufferLengthsSum += arrayLength(&s%u);
+            )",
+            binding, binding);
+        bgl1Entries.push_back({
+            .binding = binding,
+            .visibility = storageStages,
+            .buffer = {.type = wgpu::BufferBindingType::ReadOnlyStorage,
+                       .hasDynamicOffset = isDynamic},
+        });
+        bg1Entries.push_back({
+            .binding = binding,
+            .buffer = inputBuffer,
+            .size = uint64_t{arrayLength} * sizeof(uint32_t),
+        });
+        // Same offset will be applied regardless, but may be static or dynamic.
+        if (isDynamic) {
+            bg1DynamicOffsets.push_back(offset);
+        } else {
+            bg1Entries.back().offset = offset;
+        }
+        expectedUniformAndStorageBufferValuesSum += slot + 1;
+        expectedBufferLengthsSum += arrayLength;
+    }
+
+    // From the accumulated stuff, construct the bind groups and WGSL code.
+
+    wgpu::BindGroupLayoutDescriptor bgl0Desc = {
+        .entryCount = bgl0Entries.size(),
+        .entries = bgl0Entries.data(),
+    };
+    wgpu::BindGroupLayout bgl0 = device.CreateBindGroupLayout(&bgl0Desc);
+    wgpu::BindGroupDescriptor bg0Desc = {
+        .layout = bgl0,
+        .entryCount = bg0Entries.size(),
+        .entries = bg0Entries.data(),
+    };
+    wgpu::BindGroup bg0 = device.CreateBindGroup(&bg0Desc);
+
+    wgpu::BindGroupLayoutDescriptor bgl1Desc = {
+        .entryCount = bgl1Entries.size(),
+        .entries = bgl1Entries.data(),
+    };
+    wgpu::BindGroupLayout bgl1 = device.CreateBindGroupLayout(&bgl1Desc);
+    wgpu::BindGroupDescriptor bg1Desc = {
+        .layout = bgl1,
+        .entryCount = bg1Entries.size(),
+        .entries = bg1Entries.data(),
+    };
+    wgpu::BindGroup bg1 = device.CreateBindGroup(&bg1Desc);
+
+    std::string wgsl = absl::StrFormat(
+        R"(
+            struct UserImm {
+                %s
+            }
+            var<immediate> userImm : UserImm;
+            @group(1) @binding(0) var<storage, read_write> outBuf : array<u32, 4>;
+            %s
+        )",
+        userImmediatesMembers, bindingDeclarations);
+    if (isRender) {
+        wgsl += absl::StrFormat(
+            R"(
+                struct VsOut {
+                    @builtin(position) pos : vec4f,
+                    @location(0) @interpolate(flat, either) u0Value : u32,
+                }
+                @vertex fn vsMain() -> VsOut {
+                    return VsOut(vec4f(0.0, 0.0, 0.5, 1.0), u0);
+                }
+                struct FsOut {
+                    @location(0) color : vec4f,
+                    @builtin(frag_depth) depth : f32,
+                }
+                @fragment fn fsMain(@location(0) @interpolate(flat, either) u0Value : u32) -> FsOut {
+                    var userImmediatesSum = 0u;
+                    var uniformAndStorageValuesSum = u0Value;
+                    var bufferLengthsSum = 0u;
+                    %s
+                    outBuf[0] = userImmediatesSum;
+                    outBuf[1] = uniformAndStorageValuesSum;
+                    outBuf[2] = bufferLengthsSum;
+                    outBuf[3] = 0xffffffff;
+                    return FsOut(vec4f(1.0), 0.5);
+                }
+            )",
+            body);
+    } else {
+        wgsl += absl::StrFormat(
+            R"(
+                @compute @workgroup_size(1) fn csMain(
+                    @builtin(num_workgroups) numWg : vec3u) {
+                    var userImmediatesSum = 0u;
+                    var uniformAndStorageValuesSum = 0u;
+                    var bufferLengthsSum = 0u;
+                    %s
+                    outBuf[0] = userImmediatesSum;
+                    outBuf[1] = uniformAndStorageValuesSum;
+                    outBuf[2] = bufferLengthsSum;
+                    outBuf[3] = numWg.x + numWg.y + numWg.z;
+                }
+            )",
+            body);
+    }
+
+    wgpu::PipelineLayout pipelineLayout =
+        utils::MakePipelineLayout(device, {bgl0, bgl1}, limits.maxImmediateSize);
+    wgpu::ShaderModule shaderModule = utils::CreateShaderModule(device, wgsl);
+
+    // And finally build the pipelines and execute.
+
+    wgpu::CommandEncoder enc = device.CreateCommandEncoder();
+    if (isRender) {
+        utils::BasicRenderPass rp = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
+        wgpu::TextureDescriptor depthDesc;
+        depthDesc.size = {kRTSize, kRTSize};
+        depthDesc.usage = wgpu::TextureUsage::RenderAttachment;
+        depthDesc.format = wgpu::TextureFormat::Depth32Float;
+        wgpu::Texture depthTex = device.CreateTexture(&depthDesc);
+        utils::ComboRenderPassDescriptor rpDesc({rp.color.CreateView()}, depthTex.CreateView());
+        rpDesc.UnsetDepthStencilLoadStoreOpsForFormat(wgpu::TextureFormat::Depth32Float);
+
+        utils::ComboRenderPipelineDescriptor pipeDesc;
+        pipeDesc.layout = pipelineLayout;
+        pipeDesc.vertex.module = shaderModule;
+        pipeDesc.primitive.topology = wgpu::PrimitiveTopology::PointList;
+        pipeDesc.cFragment.module = shaderModule;
+        // Enable depth to test clampFragDepth.
+        wgpu::DepthStencilState* ds =
+            pipeDesc.EnableDepthStencil(wgpu::TextureFormat::Depth32Float);
+        ds->depthWriteEnabled = true;
+        wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&pipeDesc);
+
+        wgpu::RenderPassEncoder pass = enc.BeginRenderPass(&rpDesc);
+        pass.SetPipeline(pipeline);
+        pass.SetViewport(0, 0, 1, 1, 0.0f, 0.5f);
+        pass.SetImmediates(0, userImmediates.data(), limits.maxImmediateSize);
+        pass.SetBindGroup(0, bg0, bg0DynamicOffsets.size(), bg0DynamicOffsets.data());
+        pass.SetBindGroup(1, bg1, bg1DynamicOffsets.size(), bg1DynamicOffsets.data());
+        pass.Draw(1);
+        pass.End();
+    } else {
+        wgpu::ComputePipelineDescriptor csDesc;
+        csDesc.layout = pipelineLayout;
+        csDesc.compute.module = shaderModule;
+        wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+        wgpu::ComputePassEncoder pass = enc.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetImmediates(0, userImmediates.data(), limits.maxImmediateSize);
+        pass.SetBindGroup(0, bg0, bg0DynamicOffsets.size(), bg0DynamicOffsets.data());
+        pass.SetBindGroup(1, bg1, bg1DynamicOffsets.size(), bg1DynamicOffsets.data());
+        pass.DispatchWorkgroups(1);
+        pass.End();
+    }
+
+    wgpu::CommandBuffer commands = enc.Finish();
+    queue.Submit(1, &commands);
+
+    std::array<uint32_t, 4> expected = {
+        expectedUserImmediatesSum,
+        expectedUniformAndStorageBufferValuesSum,
+        expectedBufferLengthsSum,
+        isRender ? 0xffffffff : 3,
+    };
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outputBuffer, kStride, expected.size());
+}
+
+// Tests that user immediate data up to maxImmediateSize, @builtin(num_workgroups), dynamic buffer
+// offsets up to the binding limits across multiple bind groups, and storage buffer arrayLength()
+// values all coexist in the immediate block without overwriting each other or overflowing the
+// staging immediate buffer in a compute pass.
+TEST_P(ImmediateDataTests, ComputeMaxedOutUserAndInternalImmediates) {
+    // TODO(https://crbug.com/585864576): arrayLength() seems to return the remaining buffer size
+    // rather than the bound range on dynamic storage buffers on Intel Windows Vulkan drivers.
+    DAWN_SUPPRESS_TEST_IF(IsWindows() && IsVulkan() && IsIntel());
+    // TODO(https://crbug.com/42242119): Fails on Qualcomm Adreno X1.
+    DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsQualcomm());
+
+    TestMaxedOutUserAndInternalImmediates(false);
+}
+
+// Tests that user immediate data up to maxImmediateSize, clampFragDepth, dynamic buffer offsets
+// up to the binding limits across multiple bind groups, and storage buffer arrayLength() values
+// all coexist in the immediate block without overwriting each other or overflowing the staging
+// immediate buffer in a render pass.
+TEST_P(ImmediateDataTests, RenderMaxedOutUserAndInternalImmediates) {
+    // TODO(https://crbug.com/585864576): arrayLength() seems to return the remaining buffer size
+    // rather than the bound range on dynamic storage buffers on Intel Windows Vulkan drivers.
+    DAWN_SUPPRESS_TEST_IF(IsWindows() && IsVulkan() && IsIntel());
+    // TODO(https://crbug.com/42242119): Fails on Qualcomm Adreno X1.
+    DAWN_SUPPRESS_TEST_IF(IsD3D11() && IsQualcomm());
+    // TODO(crbug.com/473870505): [Capture] support depth/stencil and multi-planar textures.
+    DAWN_SUPPRESS_TEST_IF(IsCaptureReplayCheckingEnabled());
+
+    TestMaxedOutUserAndInternalImmediates(true);
+}
+
+// Tests that in a render pass, user immediates, clampFragDepth, vertex/fragment dynamic buffer
+// offsets, and storage buffer arrayLength() all coexist in the immediate block, and remain valid
+// across a pipeline switch that shifts internal immediate offsets while inheriting bind group 0.
+TEST_P(ImmediateDataTests, RenderAllImmediateTypesWithPipelineSwitch) {
+    // TODO(https://crbug.com/585864576): arrayLength() seems to return the remaining buffer size
+    // rather than the bound range on dynamic storage buffers on Intel Windows Vulkan drivers.
+    DAWN_SUPPRESS_TEST_IF(IsWindows() && IsVulkan() && IsIntel());
+    // TODO(https://crbug.com/473870505): [Capture] support depth/stencil and multi-planar textures.
+    DAWN_SUPPRESS_TEST_IF(IsCaptureReplayCheckingEnabled());
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        var<immediate> userImm : vec4u;
+        @group(0) @binding(0) var<uniform> uVert : u32;
+        @group(0) @binding(1) var<uniform> uFrag : u32;
+        @group(0) @binding(2) var<storage, read> sDynamic : array<u32>;
+        @group(0) @binding(3) var<storage, read> sStatic : array<u32>;
+
+        struct VsOut {
+            @builtin(position) pos : vec4f,
+            @location(0) @interpolate(flat, either) uVertValue : u32,
+        }
+        struct FsOut {
+            @location(0) color : vec4f,
+            @builtin(frag_depth) depth : f32,
+        }
+
+        @vertex fn vsMain() -> VsOut {
+            return VsOut(vec4f(0.0, 0.0, 0.5, 1.0), uVert);
+        }
+        @fragment fn fsWithoutFragDepth(@location(0) @interpolate(flat, either) uVertValue : u32)
+            -> @location(0) vec4f {
+            return vec4f(1.0, f32(uVertValue + uFrag) / 255.0, 0.0, 1.0);
+        }
+        @fragment fn fsWithFragDepth(@location(0) @interpolate(flat, either) uVertValue : u32)
+            -> FsOut {
+            let userImmediatesSum = userImm.x + userImm.y + userImm.z + userImm.w;
+            let bufferLengthsSum = arrayLength(&sDynamic) + arrayLength(&sStatic);
+            return FsOut(
+                vec4f(
+                    f32(userImmediatesSum),
+                    f32(uVertValue + uFrag),
+                    f32(sDynamic[0]),
+                    f32(bufferLengthsSum),
+                ) / 255.0,
+                1.0,
+            );
+        }
+    )");
+
+    wgpu::BindGroupLayout bgl = utils::MakeBindGroupLayout(
+        device,
+        {
+            {0, wgpu::ShaderStage::Vertex, wgpu::BufferBindingType::Uniform, true},
+            {1, wgpu::ShaderStage::Fragment, wgpu::BufferBindingType::Uniform, true},
+            {2, wgpu::ShaderStage::Fragment, wgpu::BufferBindingType::ReadOnlyStorage, true},
+            {3, wgpu::ShaderStage::Fragment, wgpu::BufferBindingType::ReadOnlyStorage},
+        });
+
+    wgpu::PipelineLayout pipelineLayout = utils::MakePipelineLayout(device, {bgl}, 16);
+
+    utils::ComboRenderPipelineDescriptor pipeDesc;
+    pipeDesc.layout = pipelineLayout;
+    pipeDesc.vertex.module = module;
+    pipeDesc.primitive.topology = wgpu::PrimitiveTopology::PointList;
+    pipeDesc.cFragment.module = module;
+    wgpu::DepthStencilState* ds = pipeDesc.EnableDepthStencil(wgpu::TextureFormat::Depth32Float);
+
+    pipeDesc.cFragment.entryPoint = "fsWithoutFragDepth";
+    wgpu::RenderPipeline pipelineWithoutFragDepth = device.CreateRenderPipeline(&pipeDesc);
+
+    pipeDesc.cFragment.entryPoint = "fsWithFragDepth";
+    // Enable depth to test clampFragDepth.
+    ds->depthWriteEnabled = true;
+    wgpu::RenderPipeline pipelineWithFragDepth = device.CreateRenderPipeline(&pipeDesc);
+
+    constexpr uint32_t kStride = 256;
+    constexpr uint32_t kStrideU32 = kStride / sizeof(uint32_t);
+    std::array<uint32_t, 4 * kStrideU32> data = {};
+    data[kStrideU32] = 10;      // uVert
+    data[2 * kStrideU32] = 20;  // uFrag
+    data[3 * kStrideU32] = 40;  // sDynamic[0]
+    wgpu::Buffer buf = utils::CreateBufferFromData(
+        device, data.data(), sizeof(data), wgpu::BufferUsage::Uniform | wgpu::BufferUsage::Storage);
+    wgpu::BindGroup bg = utils::MakeBindGroup(device, bgl,
+                                              {
+                                                  {0, buf, 0, 16},
+                                                  {1, buf, 0, 16},
+                                                  {2, buf, 0, 5ULL * sizeof(uint32_t)},
+                                                  {3, buf, 0, 7ULL * sizeof(uint32_t)},
+                                              });
+
+    utils::BasicRenderPass rp = utils::CreateBasicRenderPass(device, kRTSize, kRTSize);
+    wgpu::TextureDescriptor depthDesc;
+    depthDesc.size = {kRTSize, kRTSize};
+    depthDesc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
+    depthDesc.format = wgpu::TextureFormat::Depth32Float;
+    wgpu::Texture depthTex = device.CreateTexture(&depthDesc);
+    utils::ComboRenderPassDescriptor rpDesc({rp.color.CreateView()}, depthTex.CreateView());
+    rpDesc.UnsetDepthStencilLoadStoreOpsForFormat(wgpu::TextureFormat::Depth32Float);
+
+    std::array<uint32_t, 4> userImm = {5, 6, 7, 8};
+    std::array<uint32_t, 3> dynOffsets = {kStride, 2 * kStride, 3 * kStride};
+
+    wgpu::CommandEncoder enc = device.CreateCommandEncoder();
+    wgpu::RenderPassEncoder pass = enc.BeginRenderPass(&rpDesc);
+    pass.SetViewport(0, 0, 1, 1, 0.0f, 0.5f);
+    pass.SetImmediates(0, userImm.data(), sizeof(userImm));
+    pass.SetBindGroup(0, bg, dynOffsets.size(), dynOffsets.data());
+
+    // Switch pipelines without re-setting bind groups, immediates, or viewport: group 0 is
+    // inherited while clampFragDepth shifts dynamicOffsets and storageBufferLengths.
+    pass.SetPipeline(pipelineWithoutFragDepth);
+    pass.Draw(1);
+    pass.SetPipeline(pipelineWithFragDepth);
+    pass.Draw(1);
+    pass.End();
+    wgpu::CommandBuffer commands = enc.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_PIXEL_RGBA8_EQ((utils::RGBA8{
+                              5 + 6 + 7 + 8,  // immediates
+                              10 + 20,        // uniforms
+                              40,             // storage buffer content
+                              5 + 7,          // array lengths
+                          }),
+                          rp.color, 0, 0);
+    EXPECT_PIXEL_FLOAT_EQ(0.5f, depthTex, 0, 0);
+}
+
+// Verify that updating only dynamic offsets on an already-bound BindGroup updates dynamicOffsets
+// while preserving previously uploaded user immediates and storage buffer lengths (arrayLength).
+TEST_P(ImmediateDataTests, UpdatingOnlyDynamicOffsetPreservesImmediatesAndArrayLength) {
+    constexpr uint32_t kOffset = 256;
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        var<immediate> imm : u32;
+        @group(0) @binding(0) var<storage, read> inBuf : array<u32>;
+        @group(0) @binding(1) var<storage, read_write> outBuf : array<u32>;
+
+        @compute @workgroup_size(1) fn main() {
+            outBuf[inBuf[0]] = imm + inBuf[1] + arrayLength(&inBuf);
+        }
+    )");
+
+    wgpu::BindGroupLayout bgl = utils::MakeBindGroupLayout(
+        device, {
+                    {0, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::ReadOnlyStorage, true},
+                    {1, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::Storage},
+                });
+
+    wgpu::ComputePipelineDescriptor csDesc = {
+        .layout = utils::MakePipelineLayout(device, {bgl}, 4),
+        .compute = {.module = module},
+    };
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    constexpr uint32_t kBoundElements = 6;
+    std::vector<uint32_t> sData(kOffset / sizeof(uint32_t) + kBoundElements, 0);
+    sData[0] = 0;                                // Output index for dispatch 1
+    sData[1] = 10;                               // Value for dispatch 1
+    sData[kOffset / sizeof(uint32_t)] = 1;       // Output index for dispatch 2
+    sData[kOffset / sizeof(uint32_t) + 1] = 20;  // Value for dispatch 2
+    wgpu::Buffer inBuf = utils::CreateBufferFromData(
+        device, sData.data(), sData.size() * sizeof(uint32_t), wgpu::BufferUsage::Storage);
+    wgpu::Buffer outBuf = utils::CreateBufferFromData(
+        device, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc, {0u, 0u});
+
+    wgpu::BindGroup bg = utils::MakeBindGroup(device, bgl,
+                                              {
+                                                  {0, inBuf, 0, kBoundElements * sizeof(uint32_t)},
+                                                  {1, outBuf},
+                                              });
+
+    uint32_t imm = 42;
+    uint32_t offset0 = 0;
+    uint32_t offset1 = kOffset;
+
+    wgpu::CommandEncoder enc = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = enc.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.SetImmediates(0, &imm, sizeof(imm));
+    pass.SetBindGroup(0, bg, 1, &offset0);
+    pass.DispatchWorkgroups(1);
+    // Second dispatch updates ONLY dynamic offsets on the same BindGroup.
+    pass.SetBindGroup(0, bg, 1, &offset1);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+
+    wgpu::CommandBuffer commands = enc.Finish();
+    queue.Submit(1, &commands);
+
+    std::array<uint32_t, 2> expected = {
+        42 + 10 + 6,
+        42 + 20 + 6,
+    };
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outBuf, 0, 2);
 }
 
 DAWN_INSTANTIATE_TEST(ImmediateDataTests,

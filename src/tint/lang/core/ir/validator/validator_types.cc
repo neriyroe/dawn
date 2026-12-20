@@ -362,34 +362,21 @@ bool Validator::CheckStructMemberAttributes(const core::type::StructMember* memb
                                             FunctionRef<diag::Diagnostic&()> make_diag) {
     const auto checkers = IOAttributeCheckersFor(member->Attributes(), /*skip_builtins*/ false);
     for (const auto* checker : checkers) {
+        if (!checker->type_check(member->Type(), ir_.properties)) {
+            make_diag() << ToString(checker->kind) << " " << checker->type_error;
+            return false;
+        }
         auto res = checker->check(member->Type(), member->Attributes(), ir_.properties,
                                   IOAttributeUsage::kUndefinedUsage);
         if (res != Success) {
             make_diag() << res.Failure();
             return false;
         }
-        if (!checker->type_check(member->Type(), ir_.properties)) {
-            make_diag() << ToString(checker->kind) << " " << checker->type_error;
-            return false;
-        }
     }
 
     if (member->Attributes().location.has_value()) {
-        if (ir_.properties.Contains(Property::kAllowLocationForNumericComposites)) {
-            if (!member->Type()->UnwrapPtrOrRef()->IsNumericScalarOrVector() &&
-                !member->Type()->UnwrapPtrOrRef()->Is<core::type::Struct>()) {
-                make_diag() << "struct member with a location attribute must be a numeric scalar, "
-                               "a numeric vector or a struct, but has type "
-                            << member->Type()->FriendlyName();
-                return false;
-            }
-        } else {
-            if (!member->Type()->UnwrapPtrOrRef()->IsNumericScalarOrVector()) {
-                make_diag() << "struct member with a location attribute must be "
-                               "a numeric scalar or vector, but has type "
-                            << member->Type()->FriendlyName();
-                return false;
-            }
+        if (!CheckLocationType(member->Type(), make_diag, "struct member")) {
+            return false;
         }
     }
     return true;
@@ -654,6 +641,14 @@ bool Validator::CheckSubgroupMatrix(const core::type::SubgroupMatrix* m,
              ->IsAnyOf<core::type::F16, core::type::F32, core::type::I8, core::type::I32,
                        core::type::U8, core::type::U32, core::type::BF16>()) {
         diag() << "invalid subgroup matrix component type: " << NameOf(m->Type());
+        return false;
+    }
+    if (m->Columns() <= 0) {
+        diag() << "subgroup matrix column count must be greater than 0";
+        return false;
+    }
+    if (m->Rows() <= 0) {
+        diag() << "subgroup matrix row count must be greater than 0";
         return false;
     }
     if (!(addrspace == AddressSpace::kUndefined || addrspace == AddressSpace::kFunction)) {

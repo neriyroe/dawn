@@ -144,6 +144,20 @@ TEST_P(ShaderPoisonTests, PoisonedWrite) {
     DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan() &&
                           MatchesCase({"mat2x2_mul_mat2x2_nan", "mat2x2_mul_scalar_nan"}));
 
+    // Suppress cases where AMD Metal eliminates the poisoned write.
+    DAWN_SUPPRESS_TEST_IF(
+        IsAMD() && IsMetal() &&
+        MatchesCase(
+            {"cross_f32_inf_input",       "cross_f32_nan_input",       "determinant_2x2_inf_input",
+             "determinant_2x2_nan_input", "mat2x2_add_mat2x2",         "mat2x2_mul_mat2x2",
+             "mat2x2_mul_mat2x2_nan",     "mat2x2_mul_mat2x2_nan_2",   "mat2x2_mul_scalar",
+             "mat2x2_mul_scalar_nan",     "mat2x2_mul_scalar_nan_2",   "mat2x2_mul_scalar_nan_3",
+             "mat2x2_mul_scalar_nan_4",   "mat2x2_mul_vec2",           "mat2x2_mul_vec2_nan",
+             "mat2x2_sub_mat2x2",         "mat2x2_sub_mat2x2_nan",     "mat3x3_mul_vec3",
+             "mat4x3_sub_mat4x3",         "mat4x4_mul_mat4x4_f16_nan", "mat4x4_mul_vec4",
+             "normalize_vec2_inf_input",  "normalize_vec2_nan_input",  "reflect_vec2_inf_input",
+             "reflect_vec2_nan_input",    "scalar_mul_mat2x2",         "vec_mul_scalar"}));
+
     std::ostringstream shader;
     shader << BuildPoisonPreamble(testCase);
     shader << "@group(0) @binding(0) var<uniform> U : vec4<u32>;\n";
@@ -437,7 +451,7 @@ DAWN_INSTANTIATE_TEST_P(
         OpenGLESBackend(),
         VulkanBackend(),
         VulkanBackend({"spirv_float_controls_32bit", "spirv_float_controls_16bit"},
-                      {"spirv_float_controls2"}),
+                      {"spirv_float_controls2_32bit", "spirv_float_controls2_16bit"}),
         WebGPUBackend(),
     },
     {

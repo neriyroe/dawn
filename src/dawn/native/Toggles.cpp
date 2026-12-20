@@ -248,7 +248,8 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
      {"use_user_defined_labels_in_backend",
       "Enables setting labels on backend-specific APIs that label objects. The labels used will be "
       "those of the corresponding frontend objects if non-empty and default labels otherwise. "
-      "Defaults to false unless backend validation is enabled in which case it defaults to true. "
+      "Defaults to false unless backend validation or begin-capture-on-startup is enabled in which "
+      "case it defaults to true. "
       "NOTE: On Vulkan, backend labels are required to map errors back to the device with which "
       "the backend objects included in the error are associated.",
       "https://crbug.com/dawn/840", ToggleStage::Device}},
@@ -407,12 +408,6 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
     {Toggle::MetalPolyfillTanhF16,
      {"metal_polyfill_tanh_f16", "Polyfill tanh with an f16 value for MSL.",
       "https://crbug.com/42251267", ToggleStage::Device}},
-    {Toggle::VulkanPolyfillFloatNegation,
-     {"spirv_polyfill_float_negation", "Polyfill f32 and f16 negation.",
-      "https://crbug.com/448294721", ToggleStage::Device}},
-    {Toggle::VulkanPolyfillFloatAbs,
-     {"spirv_polyfill_float_abs", "Polyfill f32 and f16 abs.", "https://crbug.com/448294721",
-      ToggleStage::Device}},
     {Toggle::MetalFillEmptyOcclusionQueriesWithZero,
      {"metal_fill_empty_occlusion_queries_with_zero",
       "Apple GPUs leave stale results in the visibility result buffer instead of writing zero if "
@@ -500,6 +495,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "Use a shader based blit instead of a copy command to copy a buffer to a texture with "
       "supported format.",
       "https://crbug.com/dawn/348653642", ToggleStage::Device}},
+    {Toggle::UseBlitForBGRA8UnormB2T,
+     {"use_blit_for_bgra8unorm_b2t",
+      "Use a shader based blit instead of a copy command to copy a buffer to a bgra8unorm texture. "
+      "Workaround for OpenGLES without GL_EXT_texture_format_BGRA8888.",
+      "https://crbug.com/573932694", ToggleStage::Device}},
     {Toggle::UseBlitForNonRGBAUnormTextureToBufferCopy,
      {"use_blit_for_non_rgba_unorm_texture_to_buffer_copy",
       "Use a blit instead of a copy command to copy non-RGBA unorm textures to a buffer. "
@@ -524,9 +524,11 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
      {"vulkan_split_buffer_texture_copy_for_array_layers",
       "Split a multi-layer buffer-to-texture / texture-to-buffer copy into one vkCmdCopy*Image "
       "region per array layer / depth slice, each with an explicit per-layer buffer offset, "
-      "instead of a single region with layerCount > 1. Workaround for Huawei Maleoon GPUs, whose "
-      "drivers mis-stride the buffer between layers when bufferImageHeight is padded, corrupting "
-      "every layer after the first.",
+      "instead of a single region with layerCount > 1. Workaround for Huawei Maleoon GPUs "
+      "(crbug.com/520126486), whose drivers mis-stride the buffer between layers when "
+      "bufferImageHeight is padded, corrupting every layer after the first, and for Windows Intel "
+      "Vulkan drivers (crbug.com/590790716) that can hang or crash on multi-layer host-visible "
+      "buffer copies with bytesPerRow >= 16 KiB.",
       "https://issues.chromium.org/issues/520126486", ToggleStage::Device}},
     {Toggle::VulkanForceAlphaWriteForAlphaToCoverage,
      {"vulkan_force_alpha_write_for_alpha_to_coverage",
@@ -733,6 +735,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "Compat spec, which for OpenGLES is version 3.1 with no extensions. This toggle is used by "
       "end2end testing.",
       "crbug.com/382084196", ToggleStage::Adapter}},
+    {Toggle::GLUseRGBA8ForBGRA8Unorm,
+     {"gl_use_rgba8_for_bgra8unorm",
+      "Store bgra8unorm textures as GL_RGBA8 and emulate uploads and readbacks, even if "
+      "GL_EXT_texture_format_BGRA8888 is advertised. Workaround for OpenGLES drivers with broken "
+      "BGRA texture support.",
+      "https://crbug.com/573932694", ToggleStage::Device}},
     {Toggle::VulkanMonolithicPipelineCache,
      {"vulkan_monolithic_pipeline_cache",
       "Use a monolithic VkPipelineCache per device. The embedder is responsible for calling "
@@ -815,7 +823,9 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "https://crbug.com/449708316", ToggleStage::Device}},
     {Toggle::VulkanUseDynamicRendering,
      {"vulkan_use_dynamic_rendering",
-      "Makes use of VK_KHR_dynamic_rendering to implement WebGPU RenderPass.",
+      "Makes use of VK_KHR_dynamic_rendering to implement WebGPU RenderPass. Disabled by default "
+      "on Intel Gen9 and earlier, ARM Mali-G68, ARM Mali proprietary drivers prior to r52p0, and "
+      "PowerVR GPUs due to driver issues.",
       "https://crbug.com/dawn/463893794", ToggleStage::Adapter}},
     {Toggle::EnableSpirvValidation,
      {"enable_spirv_validation", "Enable validation of SPIR-V generated by Tint.",
@@ -862,9 +872,10 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
     {Toggle::D3D12UseHLSL2021,
      {"d3d12_use_hlsl_2021", "Use HLSL 2021 when targeting DXC.", "https://crbug.com/508342536",
       ToggleStage::Device}},
-    {Toggle::MetalFixU32DivMod,
-     {"metal_fix_u32_div_mod",
-      "Workaround a driver bug on Apple Silicon with u32 div and mod operations.",
+    {Toggle::GuardU32DivMod,
+     {"guard_u32_div_mod",
+      "Mix a non-constant zero immediate into the LHS of unsigned 32-bit integer divide and "
+      "modulo operations to work around driver compiler bugs.",
       "https://crbug.com/517225032", ToggleStage::Device}},
     {Toggle::VulkanSleepAfterLostDeviceWait,
      {"vulkan_sleep_after_lost_device_wait",
@@ -974,16 +985,23 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "Don't validate the required VkImage size against the size of the AHardwareBuffer on import. "
       "Some drivers report the wrong size.",
       "https://crbug.com/333424893", ToggleStage::Device}},
-    {Toggle::GLAllowContextOnMultiThreads,
-     {"gl_allow_context_on_multi_threads",
-      "Allows GL backend to use GL context on multiple threads. This will add certain "
-      "synchronizations' overheads.",
+    {Toggle::GLMakeCurrentDuringUseOnly,
+     {"gl_make_current_during_use_only",
+      "Makes the GL context current only within Dawn's scope and releases it (restoring the "
+      "previous context) when out of scope. This allows the GL context to be used on multiple "
+      "threads or interleaved with external GL calls, at the cost of additional synchronization "
+      "and context switching overhead.",
       "https://crbug.com/dawn/451928481", ToggleStage::Device}},
     {Toggle::GLDefer,
      {"gl_defer",
       "Allows the GL backend to defer GL commands until Queue::Submit is called. This includes "
       "backend resource creations which will also be deferred.",
       "https://crbug.com/dawn/451928481", ToggleStage::Device}},
+    {Toggle::VulkanDisguiseTransposeMatrixMultiply,
+     {"vulkan_disguise_transpose_matrix_multiply",
+      "Disguise matrix multiplications with a transposed matrix operand to work around a "
+      "shader compiler bug in Mesa Vulkan drivers.",
+      "https://crbug.com/591811902", ToggleStage::Device}},
     {Toggle::DisableTransientAttachment,
      {"disable_transient_attachment", "Disable TextureUsage TransientAttachment usage.",
       "https://crbug.com/dawn/462620664", ToggleStage::Device}},
@@ -994,12 +1012,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "https://crbug.com/dawn/481158754", ToggleStage::Device}},
     {Toggle::PolyfillBoolVecDynamicLoad,
      {"polyfill_bool_vec_dynamic_load",
-      "Work around a driver bug on some Qualcomm GPUs where dynamic component loads on "
-      "boolean vectors fail.",
+      "Work around driver bugs where dynamic component loads on boolean vectors fail or return "
+      "wrong values.",
       "https://crbug.com/587337006", ToggleStage::Device}},
     {Toggle::PolyfillBoolVecDynamicStore,
      {"polyfill_bool_vec_dynamic_store",
-      "Workaround a driver bug on some Intel GPUs where dynamic component stores on "
+      "Work around a driver bug on some Intel GPUs where dynamic component stores on "
       "boolean vectors fail.",
       "https://crbug.com/540789158", ToggleStage::Device}},
     {Toggle::VulkanRelaxMaxInterStageShaderVariables,
@@ -1008,19 +1026,20 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "Some ImgTec drivers only report 64, which is below the WebGPU requirement. Enabling this "
       "toggle accepts the limit of 64 instead of rejecting the adapter entirely.",
       "https://g-issues.chromium.org/issues/559589664", ToggleStage::Instance}},
-    {Toggle::Limit3DTexturePotFootprintTo4GB,
-     {"limit_3d_texture_pot_footprint_to_4gb",
-      "Synthesize OutOfMemory if a 3D texture's base-level power-of-two footprint is 4 GiB or "
-      "larger, or exceeds 1 MiB with limit_max_texture_bytes_to_1mb enabled. "
-      "Works around a PowerVR driver bug.",
-      "https://crbug.com/497202432", ToggleStage::Device}},
+    {Toggle::LimitTexturePotFootprintTo4GB,
+     {"limit_texture_pot_footprint_to_4gb",
+      "Synthesize OutOfMemory if a texture's power-of-two footprint across mip levels, array "
+      "layers, and samples approaches 4 GiB (exceeds 3.5 GiB, leaving headroom for driver "
+      "compression headers and page alignment), or exceeds 1 MiB with "
+      "limit_max_texture_bytes_to_1mb enabled. Works around a PowerVR driver bug.",
+      "https://crbug.com/587464242", ToggleStage::Device}},
     {Toggle::LimitMaxTextureBytesTo1MB,
      {"limit_max_texture_bytes_to_1mb",
       "For testing, synthesize an OutOfMemory error when a texture's base mip level's largest "
       "plane exceeds 1 MiB, counting all array layers and samples. Depth/stencil is treated "
       "as one allocation using the maximum texel block memory cost from the WebGPU spec. "
       "Also lowers the "
-      "limit_3d_texture_pot_footprint_to_4gb threshold to 1 MiB when that toggle is enabled. "
+      "limit_texture_pot_footprint_to_4gb threshold to 1 MiB when that toggle is enabled. "
       "Does not limit cumulative allocations or imported textures.",
       "https://crbug.com/573237633", ToggleStage::Device}},
     {Toggle::VulkanUseDescriptorUpdateTemplate,
@@ -1068,9 +1087,13 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "Wrap sample-rate fragment shader entry points in a sample_index branch to work around a "
       "sample-rate splitting bug in Imagination/PowerVR drivers.",
       "https://crbug.com/589728740", ToggleStage::Device}},
-    {Toggle::SpirvFloatControls2,
-     {"spirv_float_controls2",
-      "Use SPV_KHR_float_controls2 to preserve INF/NAN for floating point.",
+    {Toggle::SpirvFloatControls2_32bit,
+     {"spirv_float_controls2_32bit",
+      "Use SPV_KHR_float_controls2 to preserve INF/NAN for 32-bit floating point.",
+      "https://crbug.com/587219560", ToggleStage::Device}},
+    {Toggle::SpirvFloatControls2_16bit,
+     {"spirv_float_controls2_16bit",
+      "Use SPV_KHR_float_controls2 to preserve INF/NAN for 16-bit floating point.",
       "https://crbug.com/587219560", ToggleStage::Device}},
     {Toggle::SpirvFloatControls32bit,
      {"spirv_float_controls_32bit",
@@ -1086,6 +1109,93 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "emitting OpCompositeConstruct. Works around a shader compiler bug in Qualcomm's "
       "proprietary Adreno Vulkan driver.",
       "https://crbug.com/590811404", ToggleStage::Device}},
+    {Toggle::GLLimitMemberKeyLength,
+     {"gl_limit_member_key_length",
+      "Reject shaders with storage buffer or workgroup variable types whose estimated serialized "
+      "member key length exceeds 31 bytes to work around buffer truncation and stack buffer "
+      "overflow bugs in the PowerVR GLSL compiler.",
+      "https://crbug.com/588864303", ToggleStage::Device}},
+    {Toggle::MetalMaximizeConcurrentCompilation,
+     {"metal_maximize_concurrent_compilation",
+      "Allow more concurrent Metal compilation tasks on macOS 13.3 and later. This can "
+      "increase memory use and affects all users of the same MTLDevice.",
+      "https://developer.apple.com/documentation/metal/mtldevice/"
+      "shouldmaximizeconcurrentcompilation",
+      ToggleStage::Instance}},
+    {Toggle::VulkanPassMatrixByPointer,
+     {"vulkan_pass_matrix_by_pointer",
+      "Pass matrices to user functions by pointer instead of by value on Vulkan.",
+      "https://crbug.com/tint/2045", ToggleStage::Device}},
+    {Toggle::PolyfillPow,
+     {"polyfill_pow",
+      "Polyfill pow(x, y) with exp2(y * log2(x)). Works around a shader compiler bug in "
+      "Qualcomm's proprietary Adreno driver.",
+      "https://crbug.com/592333142", ToggleStage::Device}},
+    {Toggle::VulkanForkExplicitLayoutMatrixStructs,
+     {"vulkan_fork_explicit_layout_matrix_structs",
+      "Always fork non-block explicit-layout structs containing matrices into separate types for "
+      "host-shareable address spaces to work around a matrix layout bug in Imagination/PowerVR "
+      "drivers.",
+      "https://crbug.com/591192563", ToggleStage::Device}},
+    {Toggle::GuardControlFlowConditions,
+     {"guard_control_flow_conditions",
+      "Guard dynamic control-flow conditions (If, BreakIf, Switch) with a non-constant zero "
+      "immediate to work around shader compiler bugs.",
+      "https://crbug.com/589368929", ToggleStage::Device}},
+    {Toggle::VulkanSplitLargeBlocks,
+     {"vulkan_split_large_blocks",
+      "Split large basic blocks with a never-taken branch driven by a non-constant zero immediate "
+      "to work around a shader compiler bug in Qualcomm's proprietary Adreno Vulkan driver.",
+      "https://crbug.com/593056791", ToggleStage::Device}},
+    {Toggle::EmulateUnalignedCopyBufferToBuffer,
+     {"emulate_unaligned_copy_buffer_to_buffer",
+      "Emulate CopyBufferToBuffer with non-4-byte-aligned sizes by copying the 4-byte-aligned "
+      "prefix and transferring any trailing 1-3 bytes via an R8Uint scratch texture.",
+      "https://crbug.com/590159189", ToggleStage::Device}},
+    {Toggle::VulkanPolyfillBoolVecConstruct,
+     {"vulkan_polyfill_bool_vec_construct",
+      "Build boolean vectors with mixed components from an integer vector. Works around a shader "
+      "compiler bug in Qualcomm's proprietary Adreno Vulkan driver.",
+      "https://crbug.com/594317280", ToggleStage::Device}},
+    {Toggle::SplitEntryBlockForLargeArrays,
+     {"split_entry_block_for_large_arrays",
+      "Insert a never-taken early return at the start of entry points when a shader declares a "
+      "large local array, to work around a Qualcomm shader compiler crash and miscompile.",
+      "https://crbug.com/593271721", ToggleStage::Device}},
+    {Toggle::UseUserDefinedDebugMarkersInBackend,
+     {"use_user_defined_debug_markers_in_backend",
+      "Enables forwarding user-defined command buffer debug markers and debug groups "
+      "(insertDebugMarker, pushDebugGroup, popDebugGroup) to backend-specific APIs. Defaults to "
+      "false unless backend validation or begin-capture-on-startup is enabled in which case it "
+      "defaults to true.",
+      "https://crbug.com/591193238", ToggleStage::Device}},
+    {Toggle::VulkanGuardSubgroupFragmentShaders,
+     {"vulkan_guard_subgroup_fragment_shaders",
+      "Wrap fragment shaders that use subgroup operations in an always-true branch on the "
+      "fragment position to work around a shader compiler crash in Qualcomm's proprietary Adreno "
+      "Vulkan driver.",
+      "https://crbug.com/594317281", ToggleStage::Device}},
+    {Toggle::GuardConversionsAndBitcasts,
+     {"guard_conversions_and_bitcasts",
+      "Mix a non-constant zero immediate into type conversions, pack/unpack/quantize builtins, "
+      "and int->float / f16->int bitcasts to work around Mali fold_combiners and "
+      "transform_bitwise_cast bugs.",
+      "https://crbug.com/592786300", ToggleStage::Device}},
+    {Toggle::GuardSubgroupMatrixOperands,
+     {"guard_subgroup_matrix_operands",
+      "Combine subgroup matrix operands with a non-constant zero.", "https://crbug.com/594790765",
+      ToggleStage::Device}},
+    {Toggle::WrapLargeArrayVariables,
+     {"wrap_large_array_variables",
+      "Wrap large function- and private-scope array variables in a struct. Works around a "
+      "shader compiler bug in Qualcomm's proprietary Adreno driver.",
+      "https://crbug.com/595619212", ToggleStage::Device}},
+    {Toggle::VulkanClearStaleDynamicDescriptorSets,
+     {"vulkan_clear_stale_dynamic_descriptor_sets",
+      "Overwrite unused descriptor set slots that previously held dynamic buffers with an empty "
+      "descriptor set before draws and dispatches. Works around a descriptor binding state bug "
+      "in Mesa's Intel Vulkan driver (ANV) >= 26.3.0.",
+      "https://crbug.com/591909672", ToggleStage::Device}},
 
     // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
 }};

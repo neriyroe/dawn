@@ -151,7 +151,7 @@ MaybeError Queue::WriteTextureImpl(const TexelCopyTextureInfo& destination,
                 WriteTextureImpl(destinationDataTexture, data, dataLayout, writeSizePixel),
                 "writing to stencil aspect of %s using blit workaround when writing "
                 "to an intermediate r8uint texture.",
-                textureCopy.texture.Get());
+                textureCopy.texture);
         }
 
         // Blit from R8Uint texture to the stencil texture.
@@ -160,7 +160,7 @@ MaybeError Queue::WriteTextureImpl(const TexelCopyTextureInfo& destination,
         DAWN_TRY_CONTEXT(BlitR8ToStencil(device, commandEncoder.Get(), dataTexture.Get(),
                                          textureCopy, writeSizePixel),
                          "writing to stencil aspect of %s using blit workaround.",
-                         textureCopy.texture.Get());
+                         textureCopy.texture);
 
         Ref<CommandBufferBase> commandBuffer;
         DAWN_TRY_ASSIGN(commandBuffer, commandEncoder->Finish());
@@ -183,15 +183,25 @@ MaybeError Queue::WriteTextureImpl(const TexelCopyTextureInfo& destination,
         ensureInitialized = true;
     }
 
+    // bgra8unorm is stored as GL_RGBA8 with channels in RGBA order when BGRA textures are
+    // unsupported, so swizzle the texel data to RGBA.
+    Span<const std::byte> uploadData = data;
+    std::vector<std::byte> swizzledData;
+    if (NeedsBGRASwizzleForUpload(destination.texture)) {
+        swizzledData.assign(data.begin(), data.end());
+        SwizzleBGRA8Texels(swizzledData, dataLayout, writeSizePixel);
+        uploadData = Span<const std::byte>(swizzledData);
+    }
+
     return device->EnqueueGL(
-        data,
+        uploadData,
         [ensureInitialized, dest = Ref<Texture>(ToBackend(destination.texture)), range, textureCopy,
          dataLayout = TexelCopyBufferLayout(dataLayout), writeSizePixel = Extent3D(writeSizePixel)](
             const OpenGLFunctions& gl, Span<const std::byte> data) -> MaybeError {
             if (ensureInitialized) {
                 DAWN_TRY(dest->EnsureSubresourceContentInitialized(gl, range));
             }
-            return DoTexSubImage(gl, textureCopy, data.data(), dataLayout, writeSizePixel);
+            return DoTexSubImage(gl, textureCopy, data, dataLayout, writeSizePixel);
         });
 }
 

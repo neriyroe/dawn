@@ -60,6 +60,7 @@ import (
 	"dawn.googlesource.com/dawn/tools/src/resultsdb"
 	"go.chromium.org/luci/auth"
 	"go.chromium.org/luci/auth/client/authcli"
+	"go.chromium.org/luci/auth/scopes"
 	"google.golang.org/api/sheets/v4"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -115,7 +116,7 @@ func (c *cmd) Desc() string {
 func (c *cmd) RegisterFlags(ctx context.Context, cfg common.Config) ([]string, error) {
 	gitPath, _ := exec.LookPath("git")
 	npmPath, _ := exec.LookPath("npm")
-	c.flags.auth.Register(flag.CommandLine, commonAuth.DefaultAuthOptions(cfg.OsWrapper, sheets.SpreadsheetsScope))
+	c.flags.auth.Register(flag.CommandLine, commonAuth.DefaultAuthOptions(cfg.OsWrapper, append(scopes.BuildbucketScopeSet(), sheets.SpreadsheetsScope)...))
 	flag.StringVar(&c.flags.gitPath, "git", gitPath, "path to git")
 	flag.StringVar(&c.flags.npmPath, "npm", npmPath, "path to npm")
 	flag.StringVar(&c.flags.nodePath, "node", fileutils.NodePath(cfg.OsWrapper), "path to node")
@@ -411,7 +412,7 @@ func (r *roller) roll(ctx context.Context) error {
 		log.Printf("abandoning %v existing roll...", len(existingRolls))
 		if !r.flags.dryRun {
 			for _, change := range existingRolls {
-				if err := r.gerrit.Abandon(ctx, change.ChangeID); err != nil {
+				if err := r.gerrit.Abandon(ctx, change.ChangeID, ""); err != nil {
 					return err
 				}
 			}
@@ -533,7 +534,9 @@ func (r *roller) roll(ctx context.Context) error {
 
 		if attempt >= r.flags.maxAttempts {
 			err := fmt.Errorf("CTS failed after %v retries.\nGiving up", attempt)
-			r.gerrit.Comment(ctx, ps, err.Error(), nil)
+			if abandonErr := r.gerrit.Abandon(ctx, changeID, err.Error()); abandonErr != nil {
+				return fmt.Errorf("%w\nfailed to abandon change '%v': %v", err, changeID, abandonErr)
+			}
 			return err
 		}
 
@@ -882,7 +885,7 @@ func (r *roller) genResourceFilesList(
 		if err != nil {
 			return "", err
 		}
-		files[i] = file
+		files[i] = filepath.ToSlash(file)
 	}
 	return strings.Join(files, "\n") + "\n", nil
 }

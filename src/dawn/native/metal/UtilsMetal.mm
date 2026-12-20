@@ -57,13 +57,24 @@ MTLResourceUsage ToMTLResourceUsage(wgpu::BufferUsage usage) {
 }
 
 MTLResourceUsage ToMTLResourceUsage(wgpu::TextureUsage usage) {
+    MTLResourceUsage mtlUsage = 0;
     if (IsSubset(usage, kReadOnlyTextureUsages)) {
-        return MTLResourceUsageRead;
+        mtlUsage = MTLResourceUsageRead;
     } else {
         // Technically some of these usages could be write-only, but we can't tell from here.
         // Also it might not be safe to tell Metal those are write-only.
-        return MTLResourceUsageRead | MTLResourceUsageWrite;
+        mtlUsage = MTLResourceUsageRead | MTLResourceUsageWrite;
     }
+    if (usage & wgpu::TextureUsage::TextureBinding) {
+        // MTLResourceUsageSample is deprecated on macOS 13+ (replaced by MTLResourceUsageRead),
+        // but on Intel GPUs, Metal Shader Validation still checks for it.
+        // TODO(https://crbug.com/592744451): Remove when we no longer support Intel GPUs.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        mtlUsage |= MTLResourceUsageSample;
+#pragma clang diagnostic pop
+    }
+    return mtlUsage;
 }
 
 MTLRenderStages ToMTLRenderStages(wgpu::ShaderStage visibility) {
@@ -822,9 +833,9 @@ MaybeError EnsureDestinationTextureInitialized(CommandRecordingContext* commandC
                                                Texture* texture,
                                                const TextureCopy& dst,
                                                const Extent3D& size) {
-    DAWN_ASSERT(texture == dst.texture.Get());
+    DAWN_ASSERT(texture == dst.texture);
     SubresourceRange range = GetSubresourcesAffectedByCopy(dst, size);
-    if (IsCompleteSubresourceCopiedTo(dst.texture.Get(), size, dst.mipLevel, dst.aspect)) {
+    if (IsCompleteSubresourceCopiedTo(dst.texture, size, dst.mipLevel, dst.aspect)) {
         texture->SetIsSubresourceContentInitialized(true, range);
     } else {
         DAWN_TRY(texture->EnsureSubresourceContentInitialized(commandContext, range));
@@ -974,6 +985,20 @@ void MetalComputePassMakeResourcesResident(DeviceBase* device,
     if (resourceUsage.resourceTable != nullptr) {
         ToBackend(resourceUsage.resourceTable)->UseResources(encoder);
     }
+}
+
+void MakeTextureViewResident(id<MTLComputeCommandEncoder> encoder,
+                             id<MTLTexture> texture,
+                             wgpu::TextureUsage usage,
+                             wgpu::ShaderStage stages) {
+    MakeResourceResident(encoder, texture, ToMTLResourceUsage(usage), stages);
+}
+
+void MakeTextureViewResident(id<MTLRenderCommandEncoder> encoder,
+                             id<MTLTexture> texture,
+                             wgpu::TextureUsage usage,
+                             wgpu::ShaderStage stages) {
+    MakeResourceResident(encoder, texture, ToMTLResourceUsage(usage), stages);
 }
 
 MaybeError EncodeEmptyMetalRenderPass(Device* device,

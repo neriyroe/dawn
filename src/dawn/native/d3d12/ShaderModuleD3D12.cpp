@@ -150,7 +150,6 @@ ResultOrUnknownError<d3d::CompiledShader> ShaderModule::Compile(
 
     if (device->IsToggleEnabled(Toggle::UseDXC)) {
         req.bytecode.compiler = d3d::Compiler::DXC;
-        req.bytecode.dxcLibrary = UnsafeUnserializedValue(device->GetDxcLibrary().Get());
         req.bytecode.dxcCompiler = UnsafeUnserializedValue(device->GetDxcCompiler().Get());
         req.bytecode.dxcShaderProfile = device->GetDxcShaderProfiles()[stage];
     } else {
@@ -368,6 +367,8 @@ ResultOrUnknownError<d3d::CompiledShader> ShaderModule::Compile(
         device->IsToggleEnabled(Toggle::D3D12PolyfillF16CeilFloor);
     req.hlsl.tintOptions.workarounds.collapse_subgroup_min_max =
         device->IsToggleEnabled(Toggle::CollapseSubgroupMinMax);
+    req.hlsl.tintOptions.workarounds.polyfill_bool_vec_dynamic_load =
+        device->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
 
     req.hlsl.tintOptions.extensions.polyfill_dot_4x8_packed =
         device->IsToggleEnabled(Toggle::PolyFillPacked4x8DotProduct);

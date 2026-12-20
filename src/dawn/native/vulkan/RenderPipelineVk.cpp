@@ -401,6 +401,14 @@ MaybeUnknownError RenderPipeline::InitializeImpl() {
         mImmediateMask |= GetImmediateBlockBits(offsetof(RenderImmediates, clampFragDepth),
                                                 sizeof(ClampFragDepthArgs));
     }
+    if (GetDevice()->IsToggleEnabled(Toggle::GuardControlFlowConditions) ||
+        GetDevice()->IsToggleEnabled(Toggle::VulkanSplitLargeBlocks) ||
+        GetDevice()->IsToggleEnabled(Toggle::SplitEntryBlockForLargeArrays) ||
+        GetDevice()->IsToggleEnabled(Toggle::GuardConversionsAndBitcasts) ||
+        GetDevice()->IsToggleEnabled(Toggle::GuardU32DivMod)) {
+        mImmediateMask |= GetImmediateBlockBits(offsetof(RenderImmediates, nonConstantZero),
+                                                sizeof(NonConstantZero));
+    }
 
     if (GetDevice()->NeedsStaticSamplerForExternalTexture() && GetLayout()->HasExternalTextures()) {
         DAWN_ASSERT(!GetLayout()->HasAPIStaticSamplers());

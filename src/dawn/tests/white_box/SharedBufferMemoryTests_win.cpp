@@ -34,6 +34,7 @@
 #include "dawn/native/D3D12Backend.h"
 #include "src/dawn/common/Math.h"
 #include "src/dawn/common/SystemHandle.h"
+#include "src/dawn/common/WindowsUtils.h"
 #include "src/dawn/native/d3d12/DeviceD3D12.h"
 #include "src/dawn/tests/DawnTest.h"
 #include "src/dawn/tests/white_box/SharedBufferMemoryTests.h"
@@ -717,7 +718,7 @@ class D3D12HostPointerBackend : public SharedBufferMemoryTestBackend {
         hostPointerDesc.SetDisposeCallback(wgpu::CallbackMode::AllowSpontaneous,
                                            [pointer](wgpu::CallbackStatus status) {
                                                EXPECT_EQ(wgpu::CallbackStatus::Success, status);
-                                               VirtualFree(pointer.data(), 0, MEM_RELEASE);
+                                               EXPECT_TRUE(VirtualFreeWithRetry(pointer.data()));
                                            });
         desc.nextInChain = &hostPointerDesc;
 
@@ -736,90 +737,260 @@ class SharedBufferMemoryD3D12HostPointerTests : public SharedBufferMemoryTests {
   protected:
     using MockDisposeCallback = MockCppCallback<wgpu::DisposeCallback<void>*>;
     StrictMock<MockDisposeCallback> mMockDispose;
+    bool mDisposed = false;
+
+    // Allocates `size` bytes of host memory that is released in the disposal callback of the shared
+    // buffer memory imported from it, which is expected to be called with `expectedStatus`.
+    void* AllocateHostMemory(wgpu::CallbackStatus expectedStatus = wgpu::CallbackStatus::Success,
+                             uint64_t size = kD3D12SharedBufferMemoryHostPointerAlignment) {
+        void* ptr = VirtualAlloc(nullptr, static_cast<size_t>(size), MEM_RESERVE | MEM_COMMIT,
+                                 PAGE_READWRITE);
+        EXPECT_NE(ptr, nullptr);
+        EXPECT_CALL(mMockDispose, Call(expectedStatus)).WillOnce([this, ptr](wgpu::CallbackStatus) {
+            mDisposed = true;
+            EXPECT_TRUE(VirtualFreeWithRetry(ptr));
+        });
+        return ptr;
+    }
+
+    wgpu::SharedBufferMemory ImportHostMemory(
+        void* ptr,
+        uint64_t size = kD3D12SharedBufferMemoryHostPointerAlignment) {
+        wgpu::SharedBufferMemoryHostPointerDescriptor hostPointerDesc;
+        hostPointerDesc.pointer = ptr;
+        hostPointerDesc.size = size;
+        hostPointerDesc.SetDisposeCallback(wgpu::CallbackMode::AllowSpontaneous,
+                                           mMockDispose.Callback());
+        wgpu::SharedBufferMemoryDescriptor desc;
+        desc.nextInChain = &hostPointerDesc;
+        return device.ImportSharedBufferMemory(&desc);
+    }
+
+    wgpu::Buffer CreateBufferAndBeginAccess(const wgpu::SharedBufferMemory& memory,
+                                            wgpu::BufferUsage usage,
+                                            bool mappedAtCreation = false) {
+        wgpu::BufferDescriptor bufferDesc;
+        bufferDesc.size = kBufferSize;
+        bufferDesc.usage = usage;
+        bufferDesc.mappedAtCreation = mappedAtCreation;
+        wgpu::Buffer buffer = memory.CreateBuffer(&bufferDesc);
+
+        wgpu::SharedBufferMemoryBeginAccessDescriptor beginAccessDesc;
+        beginAccessDesc.initialized = true;
+        EXPECT_EQ(wgpu::Status::Success, memory.BeginAccess(buffer, &beginAccessDesc));
+        return buffer;
+    }
+
+    void EndAccess(const wgpu::SharedBufferMemory& memory, const wgpu::Buffer& buffer) {
+        wgpu::SharedBufferMemoryEndAccessState state;
+        EXPECT_EQ(wgpu::Status::Success, memory.EndAccess(buffer, &state));
+    }
 };
 
 // Ensure that importing a nullptr host pointer results in error, and that disposeCallback is
 // still invoked exactly once, with an error status.
 TEST_P(SharedBufferMemoryD3D12HostPointerTests, NullPointerFailure) {
     EXPECT_CALL(mMockDispose, Call(wgpu::CallbackStatus::Error)).Times(1);
-
-    wgpu::SharedBufferMemoryHostPointerDescriptor hostPointerDesc;
-    hostPointerDesc.pointer = nullptr;
-    hostPointerDesc.size = kD3D12SharedBufferMemoryHostPointerAlignment;
-    hostPointerDesc.SetDisposeCallback(wgpu::CallbackMode::AllowSpontaneous,
-                                       mMockDispose.Callback());
-    wgpu::SharedBufferMemoryDescriptor desc;
-    desc.nextInChain = &hostPointerDesc;
-    ASSERT_DEVICE_ERROR(device.ImportSharedBufferMemory(&desc));
+    ASSERT_DEVICE_ERROR(ImportHostMemory(nullptr));
 }
 
 // Ensure that importing a zero-sized shared buffer memory results in error, and that
 // disposeCallback is still invoked exactly once, with an error status.
 TEST_P(SharedBufferMemoryD3D12HostPointerTests, ZeroSizeFailure) {
-    void* ptr = VirtualAlloc(nullptr, kD3D12SharedBufferMemoryHostPointerAlignment,
-                             MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    ASSERT_NE(ptr, nullptr);
-
-    EXPECT_CALL(mMockDispose, Call(wgpu::CallbackStatus::Error))
-        .WillOnce([ptr](wgpu::CallbackStatus) { EXPECT_TRUE(VirtualFree(ptr, 0, MEM_RELEASE)); });
-
-    wgpu::SharedBufferMemoryHostPointerDescriptor hostPointerDesc;
-    hostPointerDesc.pointer = ptr;
-    hostPointerDesc.size = 0;
-    hostPointerDesc.SetDisposeCallback(wgpu::CallbackMode::AllowSpontaneous,
-                                       mMockDispose.Callback());
-    wgpu::SharedBufferMemoryDescriptor desc;
-    desc.nextInChain = &hostPointerDesc;
-    ASSERT_DEVICE_ERROR(device.ImportSharedBufferMemory(&desc));
+    void* ptr = AllocateHostMemory(wgpu::CallbackStatus::Error);
+    ASSERT_DEVICE_ERROR(ImportHostMemory(ptr, 0));
 }
 
 // Ensure that importing a pointer that is not aligned to the required alignment results in error,
 // and that disposeCallback is still invoked exactly once, with an error status.
 TEST_P(SharedBufferMemoryD3D12HostPointerTests, UnalignedPointerFailure) {
     constexpr uint64_t kAllocationSize = 2 * kD3D12SharedBufferMemoryHostPointerAlignment;
-    void* ptr = VirtualAlloc(nullptr, kAllocationSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    ASSERT_NE(ptr, nullptr);
+    void* ptr = AllocateHostMemory(wgpu::CallbackStatus::Error, kAllocationSize);
 
-    EXPECT_CALL(mMockDispose, Call(wgpu::CallbackStatus::Error))
-        .WillOnce([ptr](wgpu::CallbackStatus) { EXPECT_TRUE(VirtualFree(ptr, 0, MEM_RELEASE)); });
-
-    wgpu::SharedBufferMemoryHostPointerDescriptor hostPointerDesc;
     // SAFETY: `ptr + kD3D12SharedBufferMemoryHostPointerAlignment / 2` and the following
     // alignment-sized range are within the allocated memory range.
-    hostPointerDesc.pointer = DAWN_UNSAFE_BUFFERS(static_cast<uint8_t*>(ptr) +
-                                                  kD3D12SharedBufferMemoryHostPointerAlignment / 2);
-    hostPointerDesc.size = kD3D12SharedBufferMemoryHostPointerAlignment;
-    hostPointerDesc.SetDisposeCallback(wgpu::CallbackMode::AllowSpontaneous,
-                                       mMockDispose.Callback());
-    wgpu::SharedBufferMemoryDescriptor desc;
-    desc.nextInChain = &hostPointerDesc;
-    ASSERT_DEVICE_ERROR(device.ImportSharedBufferMemory(&desc));
+    void* unalignedPtr = DAWN_UNSAFE_BUFFERS(static_cast<uint8_t*>(ptr) +
+                                             kD3D12SharedBufferMemoryHostPointerAlignment / 2);
+    ASSERT_DEVICE_ERROR(ImportHostMemory(unalignedPtr));
 }
 
 // Ensure that the host pointer is released through its disposal callback when Dawn is finished
 // using the shared buffer memory.
 TEST_P(SharedBufferMemoryD3D12HostPointerTests, DisposeCallbackIsCalled) {
-    void* ptr = VirtualAlloc(nullptr, kD3D12SharedBufferMemoryHostPointerAlignment,
-                             MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    ASSERT_NE(ptr, nullptr);
+    void* ptr = AllocateHostMemory();
+    {
+        wgpu::SharedBufferMemory memory = ImportHostMemory(ptr);
+        ASSERT_TRUE(memory.Get());
+    }
 
-    EXPECT_CALL(mMockDispose, Call(wgpu::CallbackStatus::Success))
-        .WillOnce([ptr](wgpu::CallbackStatus) { EXPECT_TRUE(VirtualFree(ptr, 0, MEM_RELEASE)); });
+    WaitForAllOperations();
+}
+
+// Ensure that importing host memory without a disposal callback does not crash on teardown.
+TEST_P(SharedBufferMemoryD3D12HostPointerTests, NullDisposeCallback) {
+    constexpr uint64_t kSize = kD3D12SharedBufferMemoryHostPointerAlignment;
+    void* ptr =
+        VirtualAlloc(nullptr, static_cast<size_t>(kSize), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    ASSERT_NE(ptr, nullptr);
 
     {
         wgpu::SharedBufferMemoryHostPointerDescriptor hostPointerDesc;
         hostPointerDesc.pointer = ptr;
-        hostPointerDesc.size = kD3D12SharedBufferMemoryHostPointerAlignment;
-        hostPointerDesc.SetDisposeCallback(wgpu::CallbackMode::AllowSpontaneous,
-                                           mMockDispose.Callback());
+        hostPointerDesc.size = kSize;
         wgpu::SharedBufferMemoryDescriptor desc;
         desc.nextInChain = &hostPointerDesc;
-
         wgpu::SharedBufferMemory memory = device.ImportSharedBufferMemory(&desc);
         ASSERT_TRUE(memory.Get());
     }
 
     WaitForAllOperations();
+    EXPECT_TRUE(VirtualFreeWithRetry(ptr));
+}
+
+// Ensure that a MapWrite buffer created from a host pointer is mapped directly to the host memory,
+// including after it has been unmapped, and that the data written through the mapped range is
+// visible to both the host pointer and the GPU.
+TEST_P(SharedBufferMemoryD3D12HostPointerTests, MapWriteUsesHostMemory) {
+    void* ptr = AllocateHostMemory();
+    {
+        wgpu::SharedBufferMemory memory = ImportHostMemory(ptr);
+        wgpu::Buffer buffer = CreateBufferAndBeginAccess(
+            memory, wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc);
+
+        for (uint32_t data : {0x01020304u, 0x05060708u}) {
+            MapAsyncAndWait(buffer, wgpu::MapMode::Write, 0, kBufferSize);
+            void* mappedData = buffer.GetMappedRange(0, kBufferSize);
+            EXPECT_EQ(ptr, mappedData);
+            *static_cast<uint32_t*>(mappedData) = data;
+            buffer.Unmap();
+
+            EXPECT_EQ(data, *static_cast<uint32_t*>(ptr));
+            EXPECT_BUFFER_U32_EQ(data, buffer, 0);
+        }
+
+        EndAccess(memory, buffer);
+    }
+    WaitForAllOperations();
+}
+
+// Ensure that a MapRead buffer created from a host pointer is mapped directly to the host memory,
+// and that the data written through the host pointer or by the GPU is visible in the mapped range.
+TEST_P(SharedBufferMemoryD3D12HostPointerTests, MapReadUsesHostMemory) {
+    constexpr uint32_t kHostData = 0x01020304u;
+    constexpr uint32_t kGPUData = 0x05060708u;
+
+    void* ptr = AllocateHostMemory();
+    *static_cast<uint32_t*>(ptr) = kHostData;
+    {
+        wgpu::SharedBufferMemory memory = ImportHostMemory(ptr);
+        wgpu::Buffer buffer = CreateBufferAndBeginAccess(
+            memory, wgpu::BufferUsage::MapRead | wgpu::BufferUsage::CopyDst);
+
+        MapAsyncAndWait(buffer, wgpu::MapMode::Read, 0, kBufferSize);
+        const void* mappedData = buffer.GetConstMappedRange(0, kBufferSize);
+        EXPECT_EQ(ptr, mappedData);
+        EXPECT_EQ(kHostData, *static_cast<const uint32_t*>(mappedData));
+        buffer.Unmap();
+
+        queue.WriteBuffer(buffer, 0, &kGPUData, sizeof(kGPUData));
+        MapAsyncAndWait(buffer, wgpu::MapMode::Read, 0, kBufferSize);
+        mappedData = buffer.GetConstMappedRange(0, kBufferSize);
+        EXPECT_EQ(ptr, mappedData);
+        EXPECT_EQ(kGPUData, *static_cast<const uint32_t*>(mappedData));
+        buffer.Unmap();
+
+        EndAccess(memory, buffer);
+    }
+    WaitForAllOperations();
+}
+
+// Ensure that a buffer created from a host pointer with mappedAtCreation is mapped directly to the
+// host memory.
+TEST_P(SharedBufferMemoryD3D12HostPointerTests, MappedAtCreationUsesHostMemory) {
+    constexpr uint32_t kData = 0x01020304u;
+
+    void* ptr = AllocateHostMemory();
+    {
+        wgpu::SharedBufferMemory memory = ImportHostMemory(ptr);
+        wgpu::Buffer buffer = CreateBufferAndBeginAccess(
+            memory, wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc, true);
+
+        void* mappedData = buffer.GetMappedRange(0, kBufferSize);
+        EXPECT_EQ(ptr, mappedData);
+        *static_cast<uint32_t*>(mappedData) = kData;
+        buffer.Unmap();
+
+        EXPECT_EQ(kData, *static_cast<uint32_t*>(ptr));
+        EXPECT_BUFFER_U32_EQ(kData, buffer, 0);
+
+        EndAccess(memory, buffer);
+    }
+    WaitForAllOperations();
+}
+
+// Ensure that dropping SharedBufferMemory while a derived buffer is alive does not dispose the
+// host memory until the buffer is destroyed.
+TEST_P(SharedBufferMemoryD3D12HostPointerTests, BufferOutlivesMemory) {
+    constexpr uint32_t kData = 0x01020304u;
+
+    void* ptr = AllocateHostMemory();
+    wgpu::SharedBufferMemory memory = ImportHostMemory(ptr);
+    wgpu::Buffer buffer = CreateBufferAndBeginAccess(
+        memory, wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc);
+
+    memory = nullptr;
+    WaitForAllOperations();
+    EXPECT_FALSE(mDisposed);
+
+    MapAsyncAndWait(buffer, wgpu::MapMode::Write, 0, kBufferSize);
+    void* mappedData = buffer.GetMappedRange(0, kBufferSize);
+    EXPECT_EQ(ptr, mappedData);
+    *static_cast<uint32_t*>(mappedData) = kData;
+    buffer.Unmap();
+
+    EXPECT_EQ(kData, *static_cast<uint32_t*>(ptr));
+    EXPECT_BUFFER_U32_EQ(kData, buffer, 0);
+    EXPECT_FALSE(mDisposed);
+
+    buffer.Destroy();
+    WaitForAllOperations();
+    EXPECT_TRUE(mDisposed);
+}
+
+// Ensure that disposal waits until SharedBufferMemory and all derived buffers are destroyed.
+TEST_P(SharedBufferMemoryD3D12HostPointerTests, MultipleBuffersOutliveMemory) {
+    void* ptr = AllocateHostMemory();
+    wgpu::SharedBufferMemory memory = ImportHostMemory(ptr);
+    wgpu::Buffer buffer1 = CreateBufferAndBeginAccess(
+        memory, wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc);
+    wgpu::BufferDescriptor bufferDesc = {};
+    bufferDesc.size = kBufferSize;
+    bufferDesc.usage = wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst;
+    wgpu::Buffer buffer2 = memory.CreateBuffer(&bufferDesc);
+
+    memory = nullptr;
+    WaitForAllOperations();
+    EXPECT_FALSE(mDisposed);
+
+    buffer1.Destroy();
+    WaitForAllOperations();
+    EXPECT_FALSE(mDisposed);
+
+    buffer2.Destroy();
+    WaitForAllOperations();
+    EXPECT_TRUE(mDisposed);
+}
+
+// Ensure that device.Destroy() disposes host memory even while handles remain in scope.
+TEST_P(SharedBufferMemoryD3D12HostPointerTests, DisposeCallbackOnDeviceDestroyWithLiveHandles) {
+    void* ptr = AllocateHostMemory();
+    wgpu::SharedBufferMemory memory = ImportHostMemory(ptr);
+    wgpu::Buffer buffer = CreateBufferAndBeginAccess(
+        memory, wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc);
+
+    device.Destroy();
+    device.Tick();
+    EXPECT_TRUE(mDisposed);
 }
 
 // As D3D12 backend is filtered out on Windows x86, we need below to allow uninstantiated gtests.

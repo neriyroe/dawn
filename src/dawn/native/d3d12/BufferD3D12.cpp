@@ -48,6 +48,7 @@
 #include "src/dawn/native/d3d12/ResidencyManagerD3D12.h"
 #include "src/dawn/native/d3d12/SharedBufferMemoryD3D12.h"
 #include "src/dawn/native/d3d12/SharedFenceD3D12.h"
+#include "src/dawn/native/d3d12/SharedHostMemory.h"
 #include "src/dawn/native/d3d12/UtilsD3D12.h"
 #include "src/dawn/platform/tracing/TraceEvent.h"
 #include "src/utils/assert.h"
@@ -216,6 +217,11 @@ ResultOrError<Ref<Buffer>> Buffer::CreateFromSharedBufferMemory(
     Ref<Buffer> buffer = AcquireRef(new Buffer(device, descriptor));
     DAWN_TRY(buffer->InitializeAsExternalBuffer(memory->GetD3DResource(), descriptor));
     buffer->mSharedResourceMemoryContents = memory->GetContents();
+    // The D3D12 resource is placed at the start of the heap opened on the host memory, so the host
+    // memory is exactly what `ID3D12Resource::Map()` would return.
+    buffer->mHostMemory = memory->GetHostMemory();
+    DAWN_ASSERT(!buffer->mHostMemory ||
+                buffer->mHostMemory->GetData().size() >= buffer->GetAllocatedSize());
     return buffer;
 }
 
@@ -227,7 +233,7 @@ MaybeError Buffer::InitializeAsExternalBuffer(ComPtr<ID3D12Resource> d3d12Buffer
     mAllocatedSize = d3d12Buffer->GetDesc().Width;
     AllocationInfo info;
     info.mMethod = AllocationMethod::kExternal;
-    info.mRequestedSize = mAllocatedSize.value();
+    info.mRequestedSize = mAllocatedSize;
     mResourceAllocation = {info, 0, std::move(d3d12Buffer), nullptr, ResourceHeapKind::InvalidEnum};
     return {};
 }
@@ -248,7 +254,7 @@ MaybeError Buffer::Initialize(bool mappedAtCreation) {
     D3D12_RESOURCE_DESC resourceDescriptor;
     resourceDescriptor.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     resourceDescriptor.Alignment = 0;
-    resourceDescriptor.Width = mAllocatedSize.value();
+    resourceDescriptor.Width = mAllocatedSize;
     resourceDescriptor.Height = 1;
     resourceDescriptor.DepthOrArraySize = 1;
     resourceDescriptor.MipLevels = 1;
@@ -432,8 +438,8 @@ MaybeError Buffer::InitializeHostMapped(const BufferHostMappedPointer* hostMappe
         }
     }
 
-    mResourceAllocation = {AllocationInfo{0, AllocationMethod::kExternal, mAllocatedSize.value()},
-                           0, std::move(placedResource),
+    mResourceAllocation = {AllocationInfo{0, AllocationMethod::kExternal, mAllocatedSize}, 0,
+                           std::move(placedResource),
                            /* heap is external, and not tracked for residency */ nullptr,
                            ResourceHeapKind::InvalidEnum};
     mHostMappedHeap = std::move(heap);
@@ -576,6 +582,12 @@ MaybeError Buffer::MapInternal(bool isWrite, size_t offset, size_t size, const c
     // evicted. This buffer should already have been made resident when it was created.
     TRACE_EVENT(DAWN_TRACE_CATEGORY(), "BufferD3D12::MapInternal");
 
+    // The host memory is always accessible by the CPU, and the heap opened on it is never evicted.
+    if (mHostMemory) {
+        mMappedData = mHostMemory->GetData().first(checked_cast<size_t>(GetAllocatedSize()));
+        return {};
+    }
+
     // A persistently mapped buffer stays mapped and locked resident after its first map.
     if (!mMappedData.empty()) {
         DAWN_ASSERT(mUsePersistentMapping);
@@ -657,6 +669,13 @@ MaybeError Buffer::FinalizeMapImpl(BufferState newState) {
 }
 
 void Buffer::UnmapImpl(BufferState oldState, BufferState newState) {
+    if (mHostMemory) {
+        // The D3D12 resource is never mapped, see MapInternal().
+        mMappedData = {};
+        mWrittenMappedRange = {0, 0};
+        return;
+    }
+
     if (mUsePersistentMapping) {
         // The D3D12 resource stays mapped and locked resident until deferred resource destruction,
         // so mMappedData is kept.
@@ -762,9 +781,16 @@ void Buffer::DestroyImpl(DestroyReason reason) {
     // Transfer the persistent mapping and residency lock to deferred destruction. Buffers without
     // persistent mapping have been unmapped above, so mMappedData is empty for them.
     DAWN_ASSERT(mUsePersistentMapping || mMappedData.empty());
-    ToBackend(GetDevice())
-        ->DeallocateMemory(mResourceAllocation,
-                           mUsePersistentMapping ? mMappedData : Span<std::byte>{});
+    if (mHostMemory) {
+        // Invalidate `mResourceAllocation` before releasing `mHostMemory` so its DisposeTask holds
+        // the sole remaining Dawn reference to the `ID3D12Resource`.
+        mResourceAllocation.Invalidate();
+        mHostMemory = nullptr;
+    } else {
+        ToBackend(GetDevice())
+            ->DeallocateMemory(mResourceAllocation,
+                               mUsePersistentMapping ? mMappedData : Span<std::byte>{});
+    }
     mMappedData = {};
 
     if (mHostMappedDisposeCallback) {
@@ -940,11 +966,14 @@ MaybeError Buffer::ClearBuffer(CommandRecordingContext* commandContext,
         // includes STORAGE.
         DAWN_TRY(device->GetDynamicUploader()->WithUploadReservation(
             size, kCopyBufferToBufferOffsetAlignment,
-            [&](UploadReservation reservation) -> MaybeError {
-                reservation.mappedData.FillBytes(std::byte(clearValue));
-                device->CopyFromStagingToBufferHelper(commandContext, reservation.buffer.Get(),
-                                                      reservation.offsetInBuffer, this, offset,
-                                                      size);
+            [&](UploadReservation& reservation) -> MaybeError {
+                reservation.GetMappedData().FillBytes(std::byte(clearValue));
+
+                StagingBuffer staging;
+                DAWN_TRY_ASSIGN(staging, reservation.FinishWrite());
+
+                device->CopyFromStagingToBufferHelper(commandContext, staging.buffer,
+                                                      staging.offsetInBuffer, this, offset, size);
                 return {};
             }));
     }

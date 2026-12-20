@@ -20,8 +20,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.MediumTest
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webgpu.WebGpuTestConstants.EMULATOR_TESTS_MIN_API_LEVEL
-import androidx.webgpu.helper.asString
-import androidx.webgpu.helper.createBitmap
 import androidx.webgpu.helper.createWebGpu
 import junit.framework.TestCase.assertEquals
 import java.util.concurrent.Executors
@@ -57,16 +55,14 @@ class ImageTest {
 
   @Test
   @MediumTest
-  // b/537525245: API 37 emulator software rendering uses the Null backend (emulator-only).
-  @ApiRequirement(minApi = EMULATOR_TESTS_MIN_API_LEVEL, maxApi = 36, onlySkipOnEmulator = true)
+  @ApiRequirement(minApi = EMULATOR_TESTS_MIN_API_LEVEL, onlySkipOnEmulator = true)
   fun imageCompareGreen() {
     triangleTest(GPUColor(0.2, 0.9, 0.1, 1.0), "green.png")
   }
 
   @Test
   @MediumTest
-  // b/537525245: API 37 emulator software rendering uses the Null backend (emulator-only).
-  @ApiRequirement(minApi = EMULATOR_TESTS_MIN_API_LEVEL, maxApi = 36, onlySkipOnEmulator = true)
+  @ApiRequirement(minApi = EMULATOR_TESTS_MIN_API_LEVEL, onlySkipOnEmulator = true)
   fun imageCompareRed() {
     triangleTest(GPUColor(0.9, 0.1, 0.2, 1.0), "red.png")
   }
@@ -83,7 +79,9 @@ class ImageTest {
           val shaderModule = device.createShaderModule(
             GPUShaderModuleDescriptor(
               shaderSourceWGSL = GPUShaderSourceWGSL(
-                code = appContext.assets.open("triangle/shader.wgsl").asString()
+                code = appContext.assets.open("triangle/shader.wgsl").bufferedReader().use {
+                  it.readText()
+                }
               )
             )
           )
@@ -138,7 +136,7 @@ class ImageTest {
             })
           }
 
-          val bitmap = testTexture.createBitmap(device)
+          val bitmap = device.createBitmap(testTexture)
 
           // Write the generated bitmap to test storage for inspection in the event of test
           // failures.

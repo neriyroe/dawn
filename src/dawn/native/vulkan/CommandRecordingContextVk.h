@@ -30,20 +30,17 @@
 #include <vector>
 
 #include "absl/container/flat_hash_set.h"
-#include "partition_alloc/pointers/raw_ptr.h"
-#include "partition_alloc/pointers/raw_ptr_exclusion.h"
 #include "src/dawn/common/vulkan_platform.h"
 #include "src/dawn/native/vulkan/BufferVk.h"
 #include "src/dawn/native/vulkan/VulkanFunctions.h"
+#include "src/utils/non_movable.h"
 
 namespace dawn::native::vulkan {
 
-class Texture;
+class ImportedTextureBase;
 
-// Wrapping class that currently associates a command buffer to it's corresponding pool.
+// Wrapping class that currently associates a command buffer to its corresponding pool.
 // TODO(dawn:1601) Revisit this structure since it is where the 1:1 mapping is implied.
-//                 Also consider reusing this in CommandRecordingContext below instead of
-//                 flattening the pool and command buffer again.
 struct CommandPoolAndBuffer {
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
@@ -51,7 +48,11 @@ struct CommandPoolAndBuffer {
 
 // Used to track operations that are handled after recording.
 // Currently only tracks semaphores, but may be used to do barrier coalescing in the future.
-struct CommandRecordingContext {
+// Non-movable so callers cannot drop tracked Vulkan handles via assignment instead of Reset().
+struct CommandRecordingContext : NonMovable {
+    CommandRecordingContext();
+    ~CommandRecordingContext();
+
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
     std::vector<VkSemaphore> waitSemaphores = {};
     std::vector<VkSemaphore> signalSemaphores = {};
@@ -61,30 +62,29 @@ struct CommandRecordingContext {
     std::vector<Ref<Buffer>> tempBuffers;
 
     // Textures can have special synchronization requirements that need to be handled during submit.
-    // They are tracked here to avoid walking all the textures during submission. It is ok to keep a
-    // raw_ptr as they are kept alive by the CommandBuffer. Special synchronization can be:
+    // They are tracked here to avoid walking all the textures during submission. Keep a Ref since
+    // some operations record into the pending context without a CommandBuffer keeping the texture
+    // alive, i.e. Queue::WriteTexture. Special synchronization can be:
     //
     //  - Eager transition to a new usage after the submit.
     //  - Acquiring extra semaphores or fences.
     //  - Exporting extra semaphore or fences.
     //  - and more!
-    absl::flat_hash_set<raw_ptr<Texture>> specialSyncTextures;
+    absl::flat_hash_set<Ref<ImportedTextureBase>> specialSyncTextures;
 
     // Mappable buffers which will be eagerly transitioned to usage MapRead or MapWrite after
     // VkSubmit.
     absl::flat_hash_set<Ref<Buffer>> mappableBuffersForEagerTransition;
 
     // For Device state tracking only.
-    VkCommandPool commandPool = VK_NULL_HANDLE;
     bool needsSubmit = false;
     bool used = false;
 
-    // In some cases command buffer will need to be split to accomodate driver bug workarounds.
+    // In some cases command buffer will need to be split to accommodate driver bug workarounds.
     // See the VulkanSplitCommandBufferOnDepthStencilComputeSampleAfterRenderPass toggle as an
-    // example. This tracks the list of all command buffers used for this recording context,
-    // with commandBuffer always being the last element.
-    RAW_PTR_EXCLUSION std::vector<VkCommandBuffer> commandBufferList;
-    std::vector<VkCommandPool> commandPoolList;
+    // example. This tracks the list of all command pool/buffer pairs used for this recording
+    // context, with `commandBuffer` always matching the last element's command buffer.
+    std::vector<CommandPoolAndBuffer> commandPoolAndBufferList;
 
     // Need to track if a render pass has already been recorded for the
     // VulkanSplitCommandBufferOnComputePassAfterRenderPass workaround.
@@ -95,6 +95,18 @@ struct CommandRecordingContext {
     void CheckBufferNeedsEagerTransition(Buffer* buffer, wgpu::BufferUsage usage);
 
     void EmitBufferBarrierIfNecessary(Device* device, const BufferBarrier& barrier);
+
+    // Acquires ownership of all tracked command pool/buffer pairs and clears the recording
+    // context's command pool/buffer fields.
+    std::vector<CommandPoolAndBuffer> AcquireCommands();
+
+    // Enqueues any tracked wait semaphores for deletion via FencedDeleter and clears them.
+    void ResetWaitSemaphores(Device* device);
+
+    // Resets all remaining recording context state: enqueues any remaining wait semaphores for
+    // deletion via FencedDeleter and clears all fields back to their initial state. Callers must
+    // acquire any tracked command pools/buffers via AcquireCommands() beforehand.
+    void Reset(Device* device);
 };
 
 }  // namespace dawn::native::vulkan

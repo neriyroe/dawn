@@ -41,6 +41,7 @@ namespace dawn::native::d3d12 {
 class CommandRecordingContext;
 class Device;
 class SharedBufferMemory;
+class SharedHostMemory;
 class UploadHeap;
 
 // Number of bytes at the start of a persistently mapped resource that are zeroed right before it is
@@ -130,6 +131,11 @@ class Buffer final : public BufferBase {
     // but only once a second write proves it dynamic.
     Span<std::byte> mGPUUploadData;
     uint32_t mUploads = 0;
+
+    // Keeps the host-pointer SharedBufferMemory's D3D12 resource, heap, and CPU memory alive for
+    // as long as this buffer is alive. Such buffers are mapped directly via this memory without
+    // calling `ID3D12Resource::Map()` or `ID3D12Resource::Unmap()`.
+    Ref<SharedHostMemory> mHostMemory;
 
     std::unique_ptr<Heap> mHostMappedHeap;
     wgpu::Callback mHostMappedDisposeCallback = nullptr;

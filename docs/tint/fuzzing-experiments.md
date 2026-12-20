@@ -20,7 +20,8 @@ experiment configuration JSON format,
 ## Prerequisites
 
 Running fuzzing experiments requires a local Dawn repository and a GN
-build directory configured for fuzzing and coverage.
+build directory configured for fuzzing and coverage (only GN builds are
+supported; Bazel and CMake are not supported).
 
 To support correct instrumentation, your GN build (`args.gn`) must
 include at least the following flags:
@@ -33,18 +34,29 @@ optimize_for_fuzzing = false  # Cannot be used with coverage enabled
 ```
 
 Additional flags must be enabled depending on the fuzzers selected:
-- **IR Fuzzers (`tint_ir_fuzzer`, `tint_ir_mesa_fuzzer` )**: Require
+- **IR Fuzzers (`tint_ir_fuzzer`, `tint_ir_mesa_fuzzer`,
+  `tint_ir_fuzztest`, `tint_ir_mesa_fuzztest`)**: Require
   `tint_build_ir_binary = true` and `tint_has_protobuf = true`.
-- **Mesa Fuzzers (`tint_wgsl_mesa_fuzzer`, `tint_ir_mesa_fuzzer`)**:
-  Require `"checkout_mesa": True` in `.gclient`, as well as
-  `tint_build_mesa = true` and `tint_build_fuzzer_vulkan_support = true`
-  in `args.gn` (only supported on Linux x64 for Vulkan; see [Building
-  Mesa fuzzers](fuzzers.md#building-mesa-fuzzers) for full setup
-  instructions and limitations).
+- **Mesa Fuzzers (`tint_wgsl_mesa_fuzzer`, `tint_ir_mesa_fuzzer`,
+  `tint_wgsl_mesa_fuzztest`, `tint_wgsl_mesa_grammar_fuzztest`,
+  `tint_ir_mesa_fuzztest`)**: Require `"checkout_mesa": True` in
+  `.gclient`, as well as `tint_build_mesa = true` and
+  `tint_build_fuzzer_vulkan_support = true` in `args.gn` (only supported
+  on Linux x64 for Vulkan; see [Building Mesa
+  fuzzers](fuzzers.md#building-mesa-fuzzers) for full setup instructions
+  and limitations).
+- **FuzzTest Prototype Fuzzers (`tint_wgsl_fuzztest`,
+  `tint_wgsl_grammar_fuzztest`, `tint_ir_fuzztest`,
+  `tint_wgsl_mesa_fuzztest`, `tint_wgsl_mesa_grammar_fuzztest`,
+  `tint_ir_mesa_fuzztest`)**: Require `tint_build_fuzztest = true` in `args.gn`
+  (see [Building
+  FuzzTest prototype fuzzers](fuzzers.md#building-fuzztest-prototype-fuzzers)
+  for setup instructions).
 
 The tool will produce an error if the flags are not correctly
-configured. The tool does not support using a pre-built version of the
-Tint fuzzers, nor the CMake builds.
+configured. The tool currently only supports `use_libfuzzer = true`
+(not `use_centipede = true`), and does not support using a pre-built
+version of the Tint fuzzers.
 
 **Note:** For the most applicable results it is recommended that all
 backends are turned on (`tint_build_hlsl_writer = true`,
@@ -167,12 +179,46 @@ following in mind when designing and running Mesa experiments:
   `<experiment>/bin/`. When `tint_build_fuzzer_vulkan_support = true`
   is enabled and a Mesa fuzzer copies `lvp_icd.json` into `bin/`, the
   experiment runner automatically passes `--vk_icd` to every fuzzer in
-  that experiment. As a result, `tint_wgsl_fuzzer` and `tint_ir_fuzzer`
-  in the same `experiment.json` will also invoke Mesa Vulkan validation
-  during their SPIR-V writer pass. To benchmark `tint_wgsl_fuzzer` or
-  `tint_ir_fuzzer` without Mesa overhead, run them in a separate
+  that experiment. As a result, non-Mesa targets (`tint_wgsl_fuzzer`,
+  `tint_ir_fuzzer`, `tint_wgsl_fuzztest`, `tint_wgsl_grammar_fuzztest`,
+  and `tint_ir_fuzztest`) in the same `experiment.json` will also invoke
+  Mesa Vulkan validation during their SPIR-V writer pass. To benchmark
+  non-Mesa targets without Mesa overhead, run them in a separate
   experiment configured with `tint_build_mesa = false` and
   `tint_build_fuzzer_vulkan_support = false`.
+
+### Testing FuzzTest Prototype Fuzzers
+
+The experiment framework can benchmark the FuzzTest prototype targets
+alongside the existing libFuzzer targets in a single `experiment.json`
+checkout and build directory:
+
+- **Supported FuzzTest target names:**
+  - `"tint_wgsl_fuzztest"`: runs `tint_wgsl_fuzztest` with
+    `--fuzz=WgslFuzzTest.RawWgsl` (raw 7-bit ASCII WGSL domain up to
+    10,000 bytes, seeded from `wgsl_corpora` and using the WGSL
+    dictionary).
+  - `"tint_wgsl_grammar_fuzztest"`: runs `tint_wgsl_fuzztest` with
+    `--fuzz=WgslFuzzTest.GrammarWgsl` (structured WGSL AST generation
+    from `fuzztest::InWgslGrammar()`; uses `wgsl_normalization_corpus`
+    and `wgsl_corpora` for task scheduling, though `InWgslGrammar()`
+    does not consume raw `.wgsl` seed files).
+  - `"tint_ir_fuzztest"`: runs `tint_ir_fuzztest` with
+    `--fuzz=IrFuzzTest.IrModule` (reflection-based protobuf mutation via
+    `fuzztest::Arbitrary<tint::cmd::fuzz::ir::pb::Root>()`, seeded from
+    `.tirb` files in `ir_corpora`).
+  - `"tint_wgsl_mesa_fuzztest"`: runs `tint_wgsl_mesa_fuzztest` with
+    `--fuzz=WgslMesaFuzzTest.RawWgsl` against Mesa Lavapipe.
+  - `"tint_wgsl_mesa_grammar_fuzztest"`: runs `tint_wgsl_mesa_fuzztest`
+    with `--fuzz=WgslMesaFuzzTest.GrammarWgsl` against Mesa Lavapipe.
+  - `"tint_ir_mesa_fuzztest"`: runs `tint_ir_mesa_fuzztest` with
+    `--fuzz=IrMesaFuzzTest.IrModule` against Mesa Lavapipe.
+- **Seed corpus behavior in compatibility mode:** Unlike libFuzzer
+  targets (which execute every raw file in `corpora/<dir>` directly
+  during `-runs=0` initialization), FuzzTest compatibility mode stores
+  mutated corpus entries in its `FUZZTESTv1` `IRObject` format inside
+  each iteration's `corpus/` output directory and samples raw `.wgsl` /
+  `.tirb` seed files dynamically via `.WithSeeds(...)` during mutation.
 
 ---
 
@@ -231,8 +277,23 @@ The framework guides execution through the following phases:
    concurrently across available CPU cores (configurable via
    `-j`). Results are saved directly under
    `my_experiment/results/`. Each task directory stores a `state.json`
-   file, captured logs, mutated corpus files, and `.profraw` coverage
-   profiles.
+   file, captured logs (`fuzzer.log`), and a sparse, gzip-compressed
+   profile (`coverage.profdata.gz`) produced by merging the iteration's
+   `.profraw` output with `llvm-profdata` and removing the raw files.
+   Per-iteration mutated `corpus/` directories are removed after
+   profiling to save disk space (pass `-keep-corpora` to retain them).
+   Any crashing/failing reproducer artifacts (`crash-*`, `timeout-*`,
+   `oom-*`, `leak-*`, `slow-unit-*`) are preserved in the task directory
+   and copied into a top-level `my_experiment/crashes/<fuzzer>/`
+   directory for easy inspection.
+
+To remove all generated experiment and analysis outputs (`bin/`,
+`results/`, `crashes/`, `coverage/`, and reports) and reset the
+experiment directory back to `experiment.json` and `corpora/`, run:
+
+```bash
+tools/run fuzz experiment -clean my_experiment/
+```
 
 ---
 
@@ -247,10 +308,13 @@ tools/run fuzz analyze my_experiment/
 
 ### Analysis Pipeline
 
-1. **Coverage Generation**: The analyzer locates the `.profraw` file
-   for each completed iteration, merges them using `llvm-profdata`,
-   and executes `coverage.py` to produce standard `.lcov` coverage
-   logs.
+1. **Coverage Generation**: The analyzer locates the compressed
+   `coverage.profdata.gz` file for each completed iteration, decompresses
+   it into a temporary directory, and executes `coverage.py` to produce
+   `.lcov` coverage data. Once parsed into `coverage.json`, the
+   temporary decompressed `.profdata`, `.lcov`, and `summary.json` files
+   are deleted automatically (pass `-keep-lcov` to retain `.lcov` and
+   `summary.json` under `coverage/`).
 2. **Component Mapping**: It parses the `.lcov` profiles and
    aggregates line coverage metrics separately for **Tint**
    (`src/tint/` and `src/utils/`), **Mesa** (`third_party/mesa/`), and
@@ -268,6 +332,14 @@ tools/run fuzz analyze my_experiment/
      statistics for every experiment category (Fuzzer × Corpus).
    - `experiment_report.md`: A human-readable Markdown summary report.
 
+To remove all analysis outputs (`coverage/`, `experiment_report.md`,
+`raw_iteration_data.csv`, and `calculated_statistics.csv`) while leaving
+`bin/`, `results/`, and `crashes/` intact so `analyze` can be re-run:
+
+```bash
+tools/run fuzz analyze -clean my_experiment/
+```
+
 ---
 
 ## Appendix: `experiment.json` Reference
@@ -281,7 +353,7 @@ The following sections define the full configuration schema for
 |:----------------------------|:-----------------------|:---------------------------------------------------------------------------------------------------------------------------------------------|
 | `name`                      | `string`               | A human-readable identifier for the experiment, used in the logging/reports.                                                                 |
 | `hash`                      | `string`               | The Git commit hash checkout from which the binaries should be compiled.                                                                     |
-| `fuzzers`                   | `array of strings`     | Fuzzer target names to test(Supported values: `"tint_wgsl_fuzzer"`, `"tint_ir_fuzzer"`, `"tint_wgsl_mesa_fuzzer"`, `"tint_ir_mesa_fuzzer"`). |
+| `fuzzers`                   | `array of strings`     | Fuzzer target names to test (Supported values: `"tint_wgsl_fuzzer"`, `"tint_ir_fuzzer"`, `"tint_wgsl_mesa_fuzzer"`, `"tint_ir_mesa_fuzzer"`, `"tint_wgsl_fuzztest"`, `"tint_wgsl_grammar_fuzztest"`, `"tint_ir_fuzztest"`, `"tint_wgsl_mesa_fuzztest"`, `"tint_wgsl_mesa_grammar_fuzztest"`, `"tint_ir_mesa_fuzztest"`). |
 | `timeout`                   | `integer` *optional*   | Timeout limit in seconds for a single fuzzer execution on a test case in libFuzzer (defaults to libFuzzer's default of 1200).                |
 | `burnin_enabled`            | `boolean` *optional*   | If true, launches parallel workloads to warm up the machine before benching (defaults to true).                                              |
 | `burnin_duration`           | `integer` *optional*   | Target duration in seconds for the initial thermal burn-in (defaults to 300).                                                                |

@@ -27,13 +27,17 @@
 
 #include "src/tint/lang/glsl/writer/writer.h"
 
+#include <algorithm>
+
 #include "src/tint/lang/core/ir/core_builtin_call.h"
 #include "src/tint/lang/core/ir/module.h"
 #include "src/tint/lang/core/ir/referenced_module_vars.h"
 #include "src/tint/lang/core/ir/validator/validate.h"
 #include "src/tint/lang/core/ir/var.h"
+#include "src/tint/lang/core/type/array.h"
 #include "src/tint/lang/core/type/bf16.h"
 #include "src/tint/lang/core/type/binding_array.h"
+#include "src/tint/lang/core/type/matrix.h"
 #include "src/tint/lang/core/type/pointer.h"
 #include "src/tint/lang/core/type/storage_texture.h"
 #include "src/tint/lang/core/type/struct.h"
@@ -42,11 +46,70 @@
 #include "src/tint/lang/glsl/writer/common/option_helpers.h"
 #include "src/tint/lang/glsl/writer/printer/printer.h"
 #include "src/tint/lang/glsl/writer/raise/raise.h"
+#include "src/tint/utils/containers/hashmap.h"
 #include "src/tint/utils/internal_limits.h"
+#include "src/tint/utils/rtti/switch.h"
 
 namespace tint::glsl::writer {
 
 namespace {
+
+size_t DecimalDigits(uint64_t n) {
+    size_t digits = 1;
+    while (n >= 10) {
+        n /= 10;
+        ++digits;
+    }
+    return digits;
+}
+
+// Estimates the maximum serialized global-info member key suffix length produced by the PowerVR
+// GLSL compiler for `type` inside a storage buffer or workgroup variable:
+//   - Arrays add ".X.0" (4 bytes).
+//   - Matrices are conservatively treated as an array of columns (4 bytes).
+//   - Structs add ".<index>" (1 + decimal digits of the upper-bound GLSL member index,
+//     conservatively accounting for any padding fields inserted between/after members).
+size_t MaxMemberKeySuffixLength(const core::type::Type* type,
+                                Hashmap<const core::type::Type*, size_t, 16>& cache) {
+    return cache.GetOrAdd(type, [&] {
+        return tint::Switch(
+            type,  //
+            [](const core::type::Matrix*) -> size_t { return 4; },
+            [&](const core::type::Array* arr) -> size_t {
+                return 4 + MaxMemberKeySuffixLength(arr->ElemType(), cache);
+            },
+            [&](const core::type::Struct* str) -> size_t {
+                uint64_t expected_offset = 0;
+                uint64_t max_glsl_idx = 0;
+                size_t max_len = 0;
+                bool has_padding = false;
+
+                for (const auto* member : str->Members()) {
+                    if (member->Offset() > expected_offset) {
+                        // Any emitted padding field occupies at least 2 bytes (f16).
+                        max_glsl_idx += (member->Offset() - expected_offset + 1) / 2;
+                        has_padding = true;
+                    }
+                    size_t member_len = 1 + DecimalDigits(max_glsl_idx) +
+                                        MaxMemberKeySuffixLength(member->Type(), cache);
+                    max_len = std::max(max_len, member_len);
+                    ++max_glsl_idx;
+                    expected_offset = uint64_t{member->Offset()} + member->Type()->Size();
+                }
+                if (!str->StructFlags().Contains(core::type::kBlock) && str->HasFixedFootprint() &&
+                    str->Size() > expected_offset) {
+                    max_glsl_idx += (str->Size() - expected_offset + 1) / 2;
+                    has_padding = true;
+                }
+                if (has_padding) {
+                    // Conservatively allow a leaf padding struct (e.g. ".15") or array (".X.0").
+                    max_len = std::max(max_len, 1 + DecimalDigits(max_glsl_idx - 1) + 4);
+                }
+                return max_len;
+            },
+            [](Default) -> size_t { return 0; });
+    });
+}
 
 Result<SuccessType> CanGenerate(const core::ir::Module& ir, const Options& options) {
     // Check for unsupported types.
@@ -110,12 +173,44 @@ Result<SuccessType> CanGenerate(const core::ir::Module& ir, const Options& optio
     auto& refs = referenced_module_vars.TransitiveReferences(ep_func);
 
     Vector<tint::BindingPoint, 4> ext_tex_bps;
+    Hashmap<const core::type::Type*, size_t, 16> member_key_len_cache;
     for (auto* var : refs) {
         auto* ptr = var->Result()->Type()->As<core::type::Pointer>();
 
         // The pixel_local extension is not supported by the GLSL backend.
         if (ptr->AddressSpace() == core::AddressSpace::kPixelLocal) {
             return Failure("pixel_local address space is not supported by the GLSL backend");
+        }
+
+        if (options.workarounds.limit_member_key_length &&
+            (ptr->AddressSpace() == core::AddressSpace::kStorage ||
+             ptr->AddressSpace() == core::AddressSpace::kWorkgroup)) {
+            // PowerVR's GLSL compiler truncates serialized global-info member keys to a 32-byte
+            // buffer without NUL-termination (and overflows a 96-byte buffer at longer lengths).
+            // The root key for SSBO blocks ("bXXXXXXXX") and shared/workgroup variables is 9 bytes.
+            // For storage buffers, unless the store type is already a block struct or contains a
+            // runtime-sized array, BlockDecoratedStructs wraps it in a single-member block struct
+            // (adding ".0" = 2 bytes). Workgroup variables are emitted directly as `shared`
+            // variables without a wrapper struct.
+            constexpr size_t kMaxMemberKeyLength = 31;
+            constexpr size_t kRootKeyLength = 9;
+            const auto* store_type = ptr->StoreType();
+            bool wrapped = false;
+            if (ptr->AddressSpace() == core::AddressSpace::kStorage) {
+                const auto* str = store_type->As<core::type::Struct>();
+                wrapped = !str || (!str->StructFlags().Contains(core::type::kBlock) &&
+                                   str->HasFixedFootprint());
+            }
+            size_t key_len = kRootKeyLength + (wrapped ? 2 : 0) +
+                             MaxMemberKeySuffixLength(store_type, member_key_len_cache);
+            if (key_len > kMaxMemberKeyLength) {
+                const char* var_kind = ptr->AddressSpace() == core::AddressSpace::kStorage
+                                           ? "storage buffer"
+                                           : "workgroup variable";
+                return Failure(std::string(var_kind) + " type has estimated member key length of " +
+                               std::to_string(key_len) + ", maximum is " +
+                               std::to_string(kMaxMemberKeyLength));
+            }
         }
 
         if (ptr->AddressSpace() == core::AddressSpace::kHandle) {

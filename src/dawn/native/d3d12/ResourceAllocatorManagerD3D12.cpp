@@ -743,6 +743,9 @@ ExecutionSerial ResourceAllocatorManager::GetLastPendingDeletionSerial() const {
             break;
         }
     }
+    if (!mPersistentMappingsToDelete.Empty()) {
+        serial = std::max(serial, mPersistentMappingsToDelete.LastSerial());
+    }
     if (!mHeapsToDelete.Empty()) {
         serial = std::max(serial, mHeapsToDelete.LastSerial());
     }

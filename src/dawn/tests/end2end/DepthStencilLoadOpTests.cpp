@@ -85,6 +85,11 @@ class DepthStencilLoadOpTests : public DawnTestWithParams<DepthStencilLoadOpTest
         // TODO(crbug.com/473870505): [Capture] support depth/stencil and multi-planar textures.
         DAWN_SUPPRESS_TEST_IF(IsCaptureReplayCheckingEnabled());
 
+        // TODO(crbug.com/363031535): Broken with argument buffers on Intel.
+        DAWN_SUPPRESS_TEST_IF(IsMetal() && IsIntel() &&
+                              HasToggleEnabled("metal_use_argument_buffers") &&
+                              GetParam().mCheck == Check::SampleDepth);
+
         wgpu::TextureDescriptor descriptor;
         descriptor.size = {kRTSize, kRTSize};
         descriptor.format = GetParam().mFormat;
@@ -484,7 +489,7 @@ DAWN_INSTANTIATE_TEST_P(
     {D3D11Backend(), D3D11Backend({"clear_depth_with_draw"}),
      D3D11Backend({"use_packed_depth24_unorm_stencil8_format"}), D3D12Backend(),
      D3D12Backend({"use_packed_depth24_unorm_stencil8_format"}), MetalBackend(), OpenGLBackend(),
-     OpenGLESBackend(), VulkanBackend({"vulkan_use_dynamic_rendering"}, {}),
+     OpenGLESBackend(), VulkanBackend(),
      VulkanBackend({"vulkan_use_create_render_pass_2"}, {"vulkan_use_dynamic_rendering"}),
      VulkanBackend({}, {"vulkan_use_create_render_pass_2", "vulkan_use_dynamic_rendering"}),
      WebGPUBackend()},

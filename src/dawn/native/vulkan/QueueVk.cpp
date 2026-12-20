@@ -33,6 +33,7 @@
 #include <utility>
 
 #include "absl/cleanup/cleanup.h"
+#include "absl/container/inlined_vector.h"
 #include "dawn/platform/DawnPlatform.h"
 #include "partition_alloc/pointers/raw_ptr.h"
 #include "src/dawn/common/Math.h"
@@ -164,13 +165,9 @@ void Queue::ForceEventualFlushOfCommands() {
 
 MaybeError Queue::WaitForIdleForDestructionImpl() {
     // Immediately tag the recording context as unused so we don't try to submit it in Tick.
-    // Move the mRecordingContext.used to mUnusedCommands so it can be cleaned up in
-    // ShutDownImpl
+    // Move all command pools/buffers to mUnusedCommands so they can be cleaned up in DestroyImpl.
     if (mRecordingContext.used) {
-        CommandPoolAndBuffer commands = {mRecordingContext.commandPool,
-                                         mRecordingContext.commandBuffer};
-        mUnusedCommands->push_back(commands);
-        mRecordingContext = CommandRecordingContext();
+        ResetRecordingContext();
     }
 
     Device* device = ToBackend(GetDevice());
@@ -201,17 +198,25 @@ CommandRecordingContext* Queue::GetPendingRecordingContext(SubmitMode submitMode
 MaybeError Queue::PrepareRecordingContext() {
     DAWN_ASSERT(!mRecordingContext.needsSubmit);
     DAWN_ASSERT(mRecordingContext.commandBuffer == VK_NULL_HANDLE);
-    DAWN_ASSERT(mRecordingContext.commandPool == VK_NULL_HANDLE);
+    DAWN_ASSERT(mRecordingContext.commandPoolAndBufferList.empty());
 
     CommandPoolAndBuffer commands;
     DAWN_TRY_ASSIGN(commands, BeginVkCommandBuffer());
 
     mRecordingContext.commandBuffer = commands.commandBuffer;
-    mRecordingContext.commandPool = commands.pool;
-    mRecordingContext.commandBufferList.push_back(commands.commandBuffer);
-    mRecordingContext.commandPoolList.push_back(commands.pool);
+    mRecordingContext.commandPoolAndBufferList.push_back(commands);
 
     return {};
+}
+
+void Queue::ResetRecordingContext() {
+    std::vector<CommandPoolAndBuffer> commands = mRecordingContext.AcquireCommands();
+    if (!commands.empty()) {
+        mUnusedCommands.Use([&](auto unusedCommands) {
+            unusedCommands->insert(unusedCommands->end(), commands.begin(), commands.end());
+        });
+    }
+    mRecordingContext.Reset(ToBackend(GetDevice()));
 }
 
 // Splits the recording context, ending the current command buffer and beginning a new one.
@@ -228,9 +233,7 @@ MaybeError Queue::SplitRecordingContext(CommandRecordingContext* recordingContex
     DAWN_TRY_ASSIGN(commands, BeginVkCommandBuffer());
 
     recordingContext->commandBuffer = commands.commandBuffer;
-    recordingContext->commandPool = commands.pool;
-    recordingContext->commandBufferList.push_back(commands.commandBuffer);
-    recordingContext->commandPoolList.push_back(commands.pool);
+    recordingContext->commandPoolAndBufferList.push_back(commands);
     recordingContext->hasRecordedRenderPass = false;
 
     return {};
@@ -301,12 +304,17 @@ MaybeError Queue::SubmitPendingCommandsImpl() {
 
     Device* device = ToBackend(GetDevice());
 
+    // Capture the pending command serial before IncrementLastSubmittedCommandSerial() so that
+    // RecycleRecordingContext() tracks against this submission's serial whether submission
+    // succeeds or fails early.
+    const ExecutionSerial pendingSerial = GetPendingCommandSerial();
+
     // Ensure that after calling this method we have a fresh recording context even if one of the
     // DAWN_TRY calls below fail.
-    absl::Cleanup recycleContext = [&]() {
+    absl::Cleanup recycleContext = [&, pendingSerial]() {
         std::ignore = GetDevice()->ConsumedError(
-            RecycleRecordingContext(), "Recycling recording context after submit failed for %s",
-            this);
+            RecycleRecordingContext(pendingSerial),
+            "Recycling recording context after submit failed for %s", this);
     };
 
     if (!mRecordingContext.mappableBuffersForEagerTransition.empty()) {
@@ -315,7 +323,7 @@ MaybeError Queue::SubmitPendingCommandsImpl() {
             device, &mRecordingContext, mRecordingContext.mappableBuffersForEagerTransition);
     }
 
-    for (auto texture : mRecordingContext.specialSyncTextures) {
+    for (const auto& texture : mRecordingContext.specialSyncTextures) {
         DAWN_TRY(texture->OnBeforeSubmit(&mRecordingContext));
     }
 
@@ -325,15 +333,20 @@ MaybeError Queue::SubmitPendingCommandsImpl() {
     std::vector<VkPipelineStageFlags> dstStageMasks(mRecordingContext.waitSemaphores.size(),
                                                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
 
+    absl::InlinedVector<VkCommandBuffer, 4> commandBuffers;
+    commandBuffers.reserve(mRecordingContext.commandPoolAndBufferList.size());
+    for (const CommandPoolAndBuffer& commands : mRecordingContext.commandPoolAndBufferList) {
+        commandBuffers.push_back(commands.commandBuffer);
+    }
+
     VkSubmitInfo submitInfo;
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submitInfo.pNext = nullptr;
     submitInfo.waitSemaphoreCount = static_cast<uint32_t>(mRecordingContext.waitSemaphores.size());
     submitInfo.pWaitSemaphores = AsVkArray(mRecordingContext.waitSemaphores.data());
     submitInfo.pWaitDstStageMask = dstStageMasks.data();
-    submitInfo.commandBufferCount =
-        checked_cast<uint32_t>(mRecordingContext.commandBufferList.size());
-    submitInfo.pCommandBuffers = mRecordingContext.commandBufferList.data();
+    submitInfo.commandBufferCount = checked_cast<uint32_t>(commandBuffers.size());
+    submitInfo.pCommandBuffers = commandBuffers.data();
     submitInfo.signalSemaphoreCount =
         checked_cast<uint32_t>(mRecordingContext.signalSemaphores.size());
     submitInfo.pSignalSemaphores = AsVkArray(mRecordingContext.signalSemaphores.data());
@@ -347,54 +360,54 @@ MaybeError Queue::SubmitPendingCommandsImpl() {
         DAWN_TRY_WITH_CLEANUP(
             CheckVkSuccess(device->fn.QueueSubmit(mQueue, 1, &submitInfo, fence), "vkQueueSubmit"),
             {
-                // If submitting to the queue fails, move the fence back into the unused fence
-                // list, as if it were never acquired. Not doing so would leak the fence since
-                // it would be neither in the unused list nor in the in-flight list.
-                mUnusedFences->push_back(fence);
+                // On VK_ERROR_DEVICE_LOST, the fence may still be associated with a pending queue
+                // operation until the queue is idle. Defer destruction via FencedDeleter instead
+                // of returning it to mUnusedFences where it could be reset while still in flight.
+                device->GetFencedDeleter()->DeleteWhenUnused(fence);
             });
     }
     timer.RecordMicroseconds("Vulkan.VkQueueSubmitUS");
 
     // Enqueue the semaphores before incrementing the serial, so that they can be deleted as
     // soon as the current submission is finished.
-    for (VkSemaphore semaphore : mRecordingContext.waitSemaphores) {
-        device->GetFencedDeleter()->DeleteWhenUnused(semaphore);
-    }
+    mRecordingContext.ResetWaitSemaphores(device);
+
     mFencesInFlight.Use([&](auto fencesInFlight) {
         IncrementLastSubmittedCommandSerial();
         fencesInFlight->emplace_back(fence, GetLastSubmittedCommandSerial());
     });
 
-    for (auto texture : mRecordingContext.specialSyncTextures) {
+    for (const auto& texture : mRecordingContext.specialSyncTextures) {
         DAWN_TRY(texture->OnAfterSubmit());
     }
 
     return {};
 }
 
-MaybeError Queue::RecycleRecordingContext() {
-    ExecutionSerial lastSubmittedSerial = GetLastSubmittedCommandSerial();
+MaybeError Queue::RecycleRecordingContext(ExecutionSerial pendingSerial) {
+    std::vector<CommandPoolAndBuffer> commandsList = mRecordingContext.AcquireCommands();
+    if (!commandsList.empty()) {
+        TrackSerialTask(QueuePriority::UserVisible, pendingSerial,
+                        [commandsList = std::move(commandsList), this]() {
+                            Device* device = ToBackend(GetDevice());
+                            VkDevice vkDevice = device->GetVkDevice();
 
-    for (size_t i = 0; i < mRecordingContext.commandBufferList.size(); ++i) {
-        CommandPoolAndBuffer commands = {mRecordingContext.commandPoolList[i],
-                                         mRecordingContext.commandBufferList[i]};
-        TrackSerialTask(QueuePriority::UserVisible, lastSubmittedSerial, [commands, this]() {
-            Device* device = ToBackend(GetDevice());
-            VkDevice vkDevice = device->GetVkDevice();
+                            for (const CommandPoolAndBuffer& commands : commandsList) {
+                                MaybeError result = CheckVkSuccess(
+                                    device->fn.ResetCommandPool(vkDevice, commands.pool, 0),
+                                    "vkResetCommandPool");
+                                if (result.IsError()) {
+                                    result.AcquireError();
+                                    DestroyCommandPoolAndBuffer(device->fn, vkDevice, commands);
+                                    continue;
+                                }
 
-            MaybeError result = CheckVkSuccess(
-                device->fn.ResetCommandPool(vkDevice, commands.pool, 0), "vkResetCommandPool");
-            if (result.IsError()) {
-                result.AcquireError();
-                DestroyCommandPoolAndBuffer(device->fn, vkDevice, commands);
-                return;
-            }
-
-            mUnusedCommands->push_back(commands);
-        });
+                                mUnusedCommands->push_back(commands);
+                            }
+                        });
     }
 
-    mRecordingContext = CommandRecordingContext();
+    ResetRecordingContext();
     DAWN_TRY(PrepareRecordingContext());
 
     return {};
@@ -441,20 +454,9 @@ void Queue::DestroyImpl(DestroyReason reason) {
     Device* device = ToBackend(GetDevice());
     VkDevice vkDevice = device->GetVkDevice();
 
-    // Immediately tag the recording context as unused so we don't try to submit it in Tick.
-    mRecordingContext.needsSubmit = false;
-    if (mRecordingContext.commandPool != VK_NULL_HANDLE) {
-        DestroyCommandPoolAndBuffer(
-            device->fn, vkDevice, {mRecordingContext.commandPool, mRecordingContext.commandBuffer});
-    }
-
-    for (VkSemaphore semaphore : mRecordingContext.waitSemaphores) {
-        device->fn.DestroySemaphore(vkDevice, semaphore, nullptr);
-    }
-    // Reset the recording context so that no dangling handles to the freed command pool/buffer
-    // survive destruction. Any later attempt to use the recording context then sees null handles
-    // instead of using freed objects.
-    mRecordingContext = CommandRecordingContext();
+    // Reset the recording context, moving any remaining command pools/buffers to mUnusedCommands
+    // so they are destroyed below and deleting any remaining wait semaphores.
+    ResetRecordingContext();
 
     // Free any recycled command pools.
     mUnusedCommands.Use([&](auto unusedCommands) {

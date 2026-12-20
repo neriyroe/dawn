@@ -77,9 +77,8 @@ MTLIndexType MTLIndexFormat(wgpu::IndexFormat format) {
 
 NSRef<NSString> NextNSString(CommandIterator* iter, size_t length) {
     std::string_view s = NextNullTerminatedString(iter, length);
-    DAWN_ASSERT(s[s.length() - 1] == '\0');
     return AcquireNSRef([[NSString alloc] initWithBytes:s.data()
-                                                 length:s.length() - 1
+                                                 length:s.length()
                                                encoding:NSUTF8StringEncoding]);
 }
 
@@ -574,15 +573,16 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* commandContext
     while (mCommands.NextCommandId(&type)) {
         switch (type) {
             case Command::BeginComputePass: {
-                DAWN_TRY(RecordBeginComputePass(commandContext,
-                                                mCommands.NextCommand<BeginComputePassCmd>(),
-                                                &nextComputePassNumber));
+                BeginComputePassCmd* cmd = mCommands.NextCommand<BeginComputePassCmd>();
+                std::string_view label = NextNullTerminatedString(&mCommands, cmd->labelLength);
+                DAWN_TRY(
+                    RecordBeginComputePass(commandContext, cmd, label, &nextComputePassNumber));
                 break;
             }
             case Command::BeginRenderPass: {
-                DAWN_TRY(RecordBeginRenderPass(commandContext,
-                                               mCommands.NextCommand<BeginRenderPassCmd>(),
-                                               &nextRenderPassNumber));
+                BeginRenderPassCmd* cmd = mCommands.NextCommand<BeginRenderPassCmd>();
+                std::string_view label = NextNullTerminatedString(&mCommands, cmd->labelLength);
+                DAWN_TRY(RecordBeginRenderPass(commandContext, cmd, label, &nextRenderPassNumber));
                 break;
             }
             case Command::CopyBufferToBuffer: {
@@ -661,6 +661,7 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* commandContext
 
 MaybeError CommandBuffer::RecordBeginComputePass(CommandRecordingContext* commandContext,
                                                  BeginComputePassCmd* cmd,
+                                                 std::string_view passLabel,
                                                  PassIndex* nextComputePassNumber) {
     const ComputePassResourceUsage& resourceUsage =
         GetResourceUsages().computePasses[*nextComputePassNumber];
@@ -682,7 +683,7 @@ MaybeError CommandBuffer::RecordBeginComputePass(CommandRecordingContext* comman
     }
     commandContext->EndBlit();
 
-    DAWN_TRY(RecordComputePass(commandContext, cmd, resourceUsage));
+    DAWN_TRY(RecordComputePass(commandContext, cmd, passLabel, resourceUsage));
 
     (*nextComputePassNumber)++;
     return {};
@@ -690,6 +691,7 @@ MaybeError CommandBuffer::RecordBeginComputePass(CommandRecordingContext* comman
 
 MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandContext,
                                             BeginComputePassCmd* computePassCmd,
+                                            std::string_view passLabel,
                                             const ComputePassResourceUsage& resourceUsage) {
     SCOPED_DAWN_HISTOGRAM_TIMER_MICROS(GetDevice()->GetPlatform(), "Dawn.Command.RecordComputeUS");
 
@@ -725,7 +727,7 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
                                 withBarrier:YES];
         }
     }
-    SetDebugName(GetDevice(), encoder, "Dawn_ComputePassEncoder", computePassCmd->label);
+    SetDebugName(GetDevice(), encoder, "Dawn_ComputePassEncoder", passLabel);
 
     Command type;
     ImmediateTracker<ComputeImmediatesTracker, id<MTLComputeCommandEncoder>> immediates = {};
@@ -757,31 +759,32 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
             case Command::Dispatch: {
                 DispatchCmd* dispatch = mCommands.NextCommand<DispatchCmd>();
 
+                const SyncScopeResourceUsage& scope =
+                    resourceUsage.dispatchUsages[currentDispatch++];
+
                 // Skip noop dispatches, it can causes issues on some systems.
                 if (dispatch->x == 0 || dispatch->y == 0 || dispatch->z == 0) {
                     break;
                 }
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
-                MetalComputePassMakeResourcesResident(
-                    GetDevice(), encoder, resourceUsage.dispatchUsages[currentDispatch]);
+                MetalComputePassMakeResourcesResident(GetDevice(), encoder, scope);
 
                 [encoder dispatchThreadgroups:MTLSizeMake(dispatch->x, dispatch->y, dispatch->z)
                         threadsPerThreadgroup:lastPipeline->GetLocalWorkGroupSize()];
-                currentDispatch++;
                 break;
             }
 
             case Command::DispatchIndirect: {
                 DispatchIndirectCmd* dispatch = mCommands.NextCommand<DispatchIndirectCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                const SyncScopeResourceUsage& scope =
+                    resourceUsage.dispatchUsages[currentDispatch++];
+
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
-                MetalComputePassMakeResourcesResident(
-                    GetDevice(), encoder, resourceUsage.dispatchUsages[currentDispatch]);
+                MetalComputePassMakeResourcesResident(GetDevice(), encoder, scope);
 
                 Buffer* buffer = ToBackend(dispatch->indirectBuffer.Get());
                 buffer->TrackUsage();
@@ -790,13 +793,12 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
                     dispatchThreadgroupsWithIndirectBuffer:indirectBuffer
                                       indirectBufferOffset:dispatch->indirectOffset
                                      threadsPerThreadgroup:lastPipeline->GetLocalWorkGroupSize()];
-                currentDispatch++;
                 break;
             }
 
             case Command::SetComputePipeline: {
                 SetComputePipelineCmd* cmd = mCommands.NextCommand<SetComputePipelineCmd>();
-                lastPipeline = ToBackend(cmd->pipeline).Get();
+                lastPipeline = ToBackend(cmd->pipeline);
 
                 bindGroups.OnSetPipeline(lastPipeline);
                 immediates.OnSetPipeline(lastPipeline);
@@ -888,6 +890,7 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
 
 MaybeError CommandBuffer::RecordBeginRenderPass(CommandRecordingContext* commandContext,
                                                 BeginRenderPassCmd* cmd,
+                                                std::string_view passLabel,
                                                 PassIndex* nextRenderPassNumber) {
     const RenderPassResourceUsage& resourceUsage =
         GetResourceUsages().renderPasses[*nextRenderPassNumber];
@@ -951,7 +954,7 @@ MaybeError CommandBuffer::RecordBeginRenderPass(CommandRecordingContext* command
         device, commandContext, &resourceUsage, descriptor.Get(), cmd->width, cmd->height,
         [&](id<MTLRenderCommandEncoder> encoder, BeginRenderPassCmd* cmd) -> MaybeError {
             return this->RecordRenderPass(
-                encoder, cmd,
+                encoder, cmd, passLabel,
                 device->IsToggleEnabled(Toggle::MetalFillEmptyOcclusionQueriesWithZero)
                     ? &emptyOcclusionQueries
                     : nullptr,
@@ -971,6 +974,7 @@ MaybeError CommandBuffer::RecordBeginRenderPass(CommandRecordingContext* command
 MaybeError CommandBuffer::RecordRenderPass(
     id<MTLRenderCommandEncoder> encoder,
     BeginRenderPassCmd* renderPassCmd,
+    std::string_view passLabel,
     EmptyOcclusionQueries* emptyOcclusionQueries,
     const std::vector<MultiDrawExecutionData>& multiDrawExecutions,
     PassIndex renderPassIndex) {
@@ -1007,7 +1011,7 @@ MaybeError CommandBuffer::RecordRenderPass(
                        withBarrier:YES];
     }
 
-    SetDebugName(GetDevice(), encoder, "Dawn_RenderPassEncoder", renderPassCmd->label);
+    SetDebugName(GetDevice(), encoder, "Dawn_RenderPassEncoder", passLabel);
 
     ImmediateTracker<RenderImmediatesTracker, id<MTLRenderCommandEncoder>> immediates = {};
 
@@ -1019,8 +1023,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::Draw: {
                 DrawCmd* draw = iter->NextCommand<DrawCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 // The instance count must be non-zero, otherwise no-op
@@ -1046,8 +1049,7 @@ MaybeError CommandBuffer::RecordRenderPass(
 
             case Command::DrawMeshTasks: {
                 DrawMeshTasksCmd* draw = iter->NextCommand<DrawMeshTasksCmd>();
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
                 if (draw->groupCountX && draw->groupCountY && draw->groupCountZ) {
                     lastPipeline->GetMeshPipeline()->Draw(
@@ -1061,8 +1063,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::DrawIndexed: {
                 DrawIndexedCmd* draw = iter->NextCommand<DrawIndexedCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 // The index and instance count must be non-zero, otherwise no-op
@@ -1097,8 +1098,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::DrawIndirect: {
                 DrawIndirectCmd* draw = iter->NextCommand<DrawIndirectCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 IndirectDrawMetadata::ValidatedIndirectDraw validatedDraw =
@@ -1119,8 +1119,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::DrawIndexedIndirect: {
                 DrawIndexedIndirectCmd* draw = iter->NextCommand<DrawIndexedIndirectCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 IndirectDrawMetadata::ValidatedIndirectDraw validatedDraw =
@@ -1144,8 +1143,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::MultiDrawIndirect: {
                 iter->NextCommand<MultiDrawIndirectCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 ExecuteMultiDraw(multiDrawExecutions[multiDrawIndex], encoder);
@@ -1155,8 +1153,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::MultiDrawIndexedIndirect: {
                 iter->NextCommand<MultiDrawIndexedIndirectCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 ExecuteMultiDraw(multiDrawExecutions[multiDrawIndex], encoder);
@@ -1187,7 +1184,7 @@ MaybeError CommandBuffer::RecordRenderPass(
 
             case Command::SetRenderPipeline: {
                 SetRenderPipelineCmd* cmd = iter->NextCommand<SetRenderPipelineCmd>();
-                RenderPipeline* newPipeline = ToBackend(cmd->pipeline).Get();
+                RenderPipeline* newPipeline = ToBackend(cmd->pipeline);
                 if (newPipeline == lastPipeline) {
                     break;
                 }
@@ -1362,7 +1359,7 @@ MaybeError CommandBuffer::RecordRenderPass(
                                                   "Dawn.Command.ReplayBundlesUS");
 
                 ExecuteBundlesCmd* cmd = mCommands.NextCommand<ExecuteBundlesCmd>();
-                auto bundles = mCommands.NextData<Ref<RenderBundleBase>>(cmd->count);
+                auto bundles = mCommands.NextData<RefedByCmd<RenderBundleBase>>(cmd->count);
 
                 for (const auto& bundle : bundles) {
                     CommandIterator* iter = bundle->GetCommands();
@@ -1460,11 +1457,11 @@ MaybeError CommandBuffer::RecordCopyBufferToTexture(CommandRecordingContext* com
         return {};
     }
 
-    auto& src = cmd->source;
-    auto& dst = cmd->destination;
+    BufferCopy src = cmd->source.ToSpec();
+    TextureCopy dst = cmd->destination.ToSpec();
     auto& copySize = cmd->copySize;
-    Buffer* buffer = ToBackend(src.buffer.Get());
-    Texture* texture = ToBackend(dst.texture.Get());
+    Buffer* buffer = ToBackend(src.buffer);
+    Texture* texture = ToBackend(dst.texture);
     const TypedTexelBlockInfo& blockInfo = GetBlockInfo(dst);
 
     buffer->EnsureDataInitialized(commandContext);
@@ -1487,11 +1484,11 @@ MaybeError CommandBuffer::RecordCopyTextureToBuffer(CommandRecordingContext* com
         return {};
     }
 
-    auto& src = cmd->source;
-    auto& dst = cmd->destination;
+    TextureCopy src = cmd->source.ToSpec();
+    BufferCopy dst = cmd->destination.ToSpec();
     auto& copySize = cmd->copySize;
-    Texture* texture = ToBackend(src.texture.Get());
-    Buffer* buffer = ToBackend(dst.buffer.Get());
+    Texture* texture = ToBackend(src.texture);
+    Buffer* buffer = ToBackend(dst.buffer);
     const TypedTexelBlockInfo& blockInfo = GetBlockInfo(src);
 
     buffer->EnsureDataInitializedAsDestination(commandContext, cmd);
@@ -1573,14 +1570,16 @@ MaybeError CommandBuffer::RecordCopyTextureToTexture(CommandRecordingContext* co
         return {};
     }
 
-    Texture* srcTexture = ToBackend(cmd->source.texture.Get());
-    Texture* dstTexture = ToBackend(cmd->destination.texture.Get());
+    TextureCopy src = cmd->source.ToSpec();
+    TextureCopy dst = cmd->destination.ToSpec();
+    Texture* srcTexture = ToBackend(src.texture);
+    Texture* dstTexture = ToBackend(dst.texture);
 
     srcTexture->SynchronizeTextureBeforeUse(commandContext);
     dstTexture->SynchronizeTextureBeforeUse(commandContext);
     DAWN_TRY(srcTexture->EnsureSubresourceContentInitialized(
-        commandContext, GetSubresourcesAffectedByCopy(cmd->source, cmd->copySize)));
-    DAWN_TRY(EnsureDestinationTextureInitialized(commandContext, dstTexture, cmd->destination,
+        commandContext, GetSubresourcesAffectedByCopy(src, cmd->copySize)));
+    DAWN_TRY(EnsureDestinationTextureInitialized(commandContext, dstTexture, dst,
                                                  cmd->copySize.ToExtent3D()));
 
     const MTLSize sizeOneSlice = MTLSizeMake(dchecked_cast<uint32_t>(cmd->copySize.width),
@@ -1721,17 +1720,20 @@ MaybeError CommandBuffer::RecordWriteBuffer(CommandRecordingContext* commandCont
 
     DAWN_TRY(device->GetDynamicUploader()->WithUploadReservation(
         data.size(), kCopyBufferToBufferOffsetAlignment,
-        [&](UploadReservation reservation) -> MaybeError {
-            reservation.mappedData.CopyFrom(data);
+        [&](UploadReservation& reservation) -> MaybeError {
+            reservation.GetMappedData().CopyFrom(data);
+
+            StagingBuffer staging;
+            DAWN_TRY_ASSIGN(staging, reservation.FinishWrite());
+
             dstBuffer->EnsureDataInitializedAsDestination(commandContext, offset, data.size());
 
             dstBuffer->TrackUsage();
-            [commandContext->EnsureBlit()
-                   copyFromBuffer:ToBackend(reservation.buffer)->GetMTLBuffer()
-                     sourceOffset:reservation.offsetInBuffer
-                         toBuffer:dstBuffer->GetMTLBuffer()
-                destinationOffset:offset
-                             size:data.size()];
+            [commandContext->EnsureBlit() copyFromBuffer:ToBackend(staging.buffer)->GetMTLBuffer()
+                                            sourceOffset:staging.offsetInBuffer
+                                                toBuffer:dstBuffer->GetMTLBuffer()
+                                       destinationOffset:offset
+                                                    size:data.size()];
             return {};
         }));
     return {};

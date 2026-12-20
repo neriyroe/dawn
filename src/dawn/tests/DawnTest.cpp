@@ -406,16 +406,6 @@ void DawnTestEnvironment::ParseArgs(int argc, char** argv) {
             continue;
         }
 
-        if (strcmp("--assert-developer-mode", argv[i]) == 0) {
-#if DAWN_PLATFORM_IS(WINDOWS)
-            DAWN_CHECK(IsWindowsDeveloperModeEnabled());
-#else
-            ErrorLog() << "--assert-developer-mode is only supported on Windows";
-            DAWN_UNREACHABLE();
-#endif
-            continue;
-        }
-
         if (strcmp("--check-capture-replay", argv[i]) == 0) {
             mCheckCaptureReplay = true;
             // Force WebGPU backend.
@@ -619,9 +609,7 @@ void DawnTestEnvironment::ParseArgs(int argc, char** argv) {
                    "types. For each backend, tests will run only on adapters that match the first "
                    "available device type\n"
                    "  --run-suppressed-tests: Run all the tests that will be skipped by the macro "
-                   "DAWN_SUPPRESS_TEST_IF()\n"
-                   "  --assume-developer-mode: Fail loudly if Windows Developer Mode is not "
-                   "enabled\n";
+                   "DAWN_SUPPRESS_TEST_IF()\n";
             continue;
         }
 
@@ -816,6 +804,14 @@ void DawnTestEnvironment::SelectPreferredAdapterProperties(const native::Instanc
     }
 }
 
+constexpr const char* kArgBufToggle = "metal_use_argument_buffers";
+
+template <typename T>
+bool HasArgBufToggle(const std::vector<T>& toggles) {
+    return std::ranges::any_of(
+        toggles, [](const T& toggle) { return std::string_view(toggle) == kArgBufToggle; });
+}
+
 std::vector<AdapterTestParam> DawnTestEnvironment::GetAvailableAdapterTestParamsForBackends(
     Span<const BackendTestConfig> params) {
     std::vector<AdapterTestParam> testParams;
@@ -824,6 +820,22 @@ std::vector<AdapterTestParam> DawnTestEnvironment::GetAvailableAdapterTestParams
             if (backendTestParams.backendType == adapterProperties.backendType &&
                 adapterProperties.selected) {
                 testParams.push_back(AdapterTestParam(backendTestParams, adapterProperties));
+
+                bool duplicateParamWithInvertedArgBufs =
+                    // If the backend is Metal
+                    backendTestParams.backendType == wgpu::BackendType::Metal &&
+                    // And the command line hasn't explicitly enabled or disabled ArgBufs
+                    !HasArgBufToggle(GetEnabledToggles()) &&
+                    !HasArgBufToggle(GetDisabledToggles()) &&
+                    // And the test itself doesn't explicitly enable or disable ArgBufs
+                    !HasArgBufToggle(backendTestParams.forceEnabledWorkarounds) &&
+                    !HasArgBufToggle(backendTestParams.forceDisabledWorkarounds);
+                if (duplicateParamWithInvertedArgBufs) {
+                    BackendTestConfig alternateConfig = backendTestParams;
+                    // TODO(crbug.com/363031535): Update or remove this when we change the default.
+                    alternateConfig.forceEnabledWorkarounds.push_back(kArgBufToggle);
+                    testParams.push_back(AdapterTestParam(alternateConfig, adapterProperties));
+                }
             }
         }
     }
@@ -2596,6 +2608,22 @@ testing::AssertionResult CheckImpl<float>(const float& expected,
         return tolerance == 0.0 ? testing::AssertionFailure() << expected << ", actual " << actual
                                 : testing::AssertionFailure() << "within " << tolerance << " of "
                                                               << expected << ", actual " << actual;
+    }
+    return testing::AssertionSuccess();
+}
+
+template <>
+testing::AssertionResult CheckImpl<uint8_t>(const uint8_t& expected,
+                                            const uint8_t& actual,
+                                            const uint8_t& tolerance) {
+    if (abs(static_cast<int32_t>(expected) - static_cast<int32_t>(actual)) > tolerance) {
+        if (tolerance == 0) {
+            return testing::AssertionFailure() << absl::StrFormat(
+                       "%u (0x%02X), actual %u (0x%02X)", expected, expected, actual, actual);
+        }
+        return testing::AssertionFailure()
+               << absl::StrFormat("within %u of %u (0x%02X), actual %u (0x%02X)", tolerance,
+                                  expected, expected, actual, actual);
     }
     return testing::AssertionSuccess();
 }

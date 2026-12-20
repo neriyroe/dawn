@@ -39,6 +39,7 @@
 #include "src/dawn/native/ChainUtils.h"
 #include "src/dawn/native/DynamicUploader.h"
 #include "src/dawn/native/Instance.h"
+#include "src/dawn/native/IntegerTypes.h"
 #include "src/dawn/native/d3d/D3DError.h"
 #include "src/dawn/native/d3d/KeyedMutex.h"
 #include "src/dawn/native/d3d12/BackendD3D12.h"
@@ -359,10 +360,14 @@ MaybeError Device::CreateZeroBuffer() {
 
         DAWN_TRY(GetDynamicUploader()->WithUploadReservation(
             kZeroBufferSize, kCopyBufferToBufferOffsetAlignment,
-            [&](UploadReservation reservation) -> MaybeError {
-                reservation.mappedData.FillBytes(std::byte{0u});
-                CopyFromStagingToBufferHelper(commandContext, reservation.buffer.Get(),
-                                              reservation.offsetInBuffer, zeroBufferBase.Get(), 0,
+            [&](UploadReservation& reservation) -> MaybeError {
+                reservation.GetMappedData().FillBytes(std::byte{0u});
+
+                StagingBuffer staging;
+                DAWN_TRY_ASSIGN(staging, reservation.FinishWrite());
+
+                CopyFromStagingToBufferHelper(commandContext, staging.buffer,
+                                              staging.offsetInBuffer, zeroBufferBase.Get(), 0,
                                               kZeroBufferSize);
 
                 zeroBufferBase->SetInitialized(true);
@@ -420,7 +425,7 @@ void Device::ReferenceUntilUnused(ComPtr<IUnknown> object) {
 }
 
 ResultOrError<bool> Device::ReduceMemoryUsageImpl() {
-    Queue* queue = ToBackend(GetQueue());
+    QueueBase* queue = GetQueue();
     (*mResourceAllocatorManager)->ReduceMemoryUsage(queue->GetCompletedCommandSerial());
 
     auto lastDeletion = [this]() {
@@ -438,7 +443,7 @@ ResultOrError<bool> Device::ReduceMemoryUsageImpl() {
         return false;
     }
     if (serial > queue->GetLastSubmittedCommandSerial()) {
-        queue->GetPendingCommandContext();
+        queue->ForceEventualFlushOfCommands();
     }
     DAWN_TRY(TickImpl());
     DAWN_ASSERT(serial <= queue->GetLastSubmittedCommandSerial());
@@ -627,7 +632,7 @@ MaybeError Device::CopyFromStagingToTextureImpl(BufferBase* source,
     CommandRecordingContext* commandContext =
         ToBackend(GetQueue())->GetPendingCommandContext(QueueBase::SubmitMode::Passive);
 
-    Texture* texture = ToBackend(dst.texture.Get());
+    Texture* texture = ToBackend(dst.texture);
 
     SubresourceRange range = GetSubresourcesAffectedByCopy(dst, copySizePixels);
     if (IsCompleteSubresourceCopiedTo(texture, copySizePixels, dst.mipLevel, dst.aspect)) {
@@ -930,10 +935,6 @@ uint64_t Device::GetBufferCopyOffsetAlignmentForDepthStencil() const {
         return D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
     }
     return DeviceBase::GetBufferCopyOffsetAlignmentForDepthStencil();
-}
-
-ComPtr<IDxcLibrary> Device::GetDxcLibrary() const {
-    return ToBackend(GetPhysicalDevice())->GetBackend()->GetDxcLibrary();
 }
 
 ComPtr<IDxcCompiler3> Device::GetDxcCompiler() const {

@@ -24,7 +24,7 @@
 //* CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 //* OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 //* OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-{% from 'art/api_jni_types.cpp' import convert_to_kotlin, jni_signature with context %}
+{% from 'art/api_jni_types.cpp' import arg_to_jni_type, convert_to_kotlin, jni_signature, member_needs_k2n_local_release, member_needs_n2k_local_release with context %}
 {% from 'art/kotlin_record_conversion.cpp' import define_kotlin_record_structure, define_kotlin_to_struct_conversion with context %}
 #include "structures.h"
 
@@ -168,7 +168,12 @@ void ToNative(JNIContext* c, JNIEnv* env, jstring obj, WGPUStringView* s) {
         *s = {nullptr, WGPU_STRLEN};
         return;
     }
-    *s = {c->GetStringUTFChars(obj), static_cast<size_t>(env->GetStringUTFLength(obj))};
+    const char* chars = c->GetStringUTFChars(obj);
+    if (!chars || env->ExceptionCheck()) {
+        *s = {nullptr, WGPU_STRLEN};
+        return;
+    }
+    *s = {chars, static_cast<size_t>(env->GetStringUTFLength(obj))};
 }
 
 jobject ToKotlin(JNIEnv* env, const WGPUStringView* s) {
@@ -196,10 +201,22 @@ jobject ToKotlin(JNIEnv* env, const WGPUStringView* s) {
             jclass clz = classes->{{ structure.name.camelCase() }};
             jmethodID ctor = classes->{{ structure.name.camelCase() }}Ctor;
             //* Each field converted using the individual value converter.
+            {% set local_refs = [] %}
             {% for member in kotlin_record_members(structure.members) %}
-                {{ convert_to_kotlin('input->' + member.name.camelCase(), member.name.camelCase(),
-                                     'input->' + member.length.name.camelCase() if member.length and member.length != 'constant' else (member.constant_length | string if member.length == 'constant' and member.constant_length != 1 else None),
-                                     member) | indent(4) -}}
+                {% if member.chained_struct is not defined %}
+                    {{ convert_to_kotlin('input->' + member.name.camelCase(), member.name.camelCase(),
+                                         'input->' + member.length.name.camelCase() if member.length and member.length != 'constant' else (member.constant_length | string if member.length == 'constant' and member.constant_length != 1 else None),
+                                         member) | indent(4) -}}
+                    {% if member_needs_n2k_local_release(member) %}
+                        {% do local_refs.append(member.name.camelCase()) %}
+                        if (env->ExceptionCheck()) {
+                            {% for ref in local_refs %}
+                                env->DeleteLocalRef({{ ref }});
+                            {% endfor %}
+                            return nullptr;
+                        }
+                    {% endif %}
+                {% endif %}
             {% endfor %}
             //* Allow conversion of every child structure.
             {%- for structure in chain_children[structure.name.get()] %}
@@ -210,10 +227,19 @@ jobject ToKotlin(JNIEnv* env, const WGPUStringView* s) {
                 for (const WGPUChainedStruct* child = input->nextInChain;
                         child != nullptr; child = child->next) {
                     switch (child->sType) {
-                        {% for structure in chain_children[structure.name.get()] %}
-                            case WGPUSType_{{ structure.name.CamelCase() }}:
-                                {{ structure.name.camelCase() }} = ToKotlin(env,
-                                        reinterpret_cast<const {{ as_cType(structure.name) }}*>(child));
+                        {% for child_struct in chain_children[structure.name.get()] %}
+                            case WGPUSType_{{ child_struct.name.CamelCase() }}:
+                                {{ child_struct.name.camelCase() }} = ToKotlin(env,
+                                        reinterpret_cast<const {{ as_cType(child_struct.name) }}*>(child));
+                                if (env->ExceptionCheck()) {
+                                    {% for ref in local_refs %}
+                                        env->DeleteLocalRef({{ ref }});
+                                    {% endfor %}
+                                    {% for prev_child in chain_children[structure.name.get()] %}
+                                        env->DeleteLocalRef({{ prev_child.name.camelCase() }});
+                                    {% endfor %}
+                                    return nullptr;
+                                }
                                 break;
                         {% endfor %}
                             default:
@@ -229,6 +255,8 @@ jobject ToKotlin(JNIEnv* env, const WGPUStringView* s) {
             {%- for member in kotlin_record_members(structure.members) %},
                 {%- if member.type.category == 'kotlin type' -%}
                     nullptr  {#- We can't make these. TODO(b/451995459): Don't even create the converter. #}
+                {%- elif member.chained_struct is defined -%}
+                    {{ arg_to_jni_type(member) }}{}  {#- We can't make these. TODO(b/451995459): Don't even create the converter. #}
                 {%- else -%}
                     {{ member.name.camelCase() }}
                 {%- endif -%}
@@ -238,7 +266,7 @@ jobject ToKotlin(JNIEnv* env, const WGPUStringView* s) {
             {%- endfor -%}
             );
             {% for member in kotlin_record_members(structure.members) %}
-                {% if member.type.category != 'kotlin type' and ((member.length and (member.length != 'constant' or member.constant_length != 1)) or member.type.category in ['object', 'structure']) %}
+                {% if member_needs_n2k_local_release(member) %}
                     env->DeleteLocalRef({{ member.name.camelCase() }});
                 {% endif %}
             {% endfor %}
@@ -251,6 +279,12 @@ jobject ToKotlin(JNIEnv* env, const WGPUStringView* s) {
     {% if structure.needs_k2n %}
 
         {% set _kotlin_members = kotlin_record_members(structure.members) | rejectattr('kotlin_only') | list %}
+        {% set _chained_members = [] %}
+        {% for member in kotlin_record_members(structure.members) %}
+            {% if member.chained_struct is defined %}
+                {% do _chained_members.append(member) %}
+            {% endif %}
+        {% endfor %}
         {% set Struct = as_cType(structure.name) %}
         {% if _kotlin_members %}
             {% set KotlinRecord = "KotlinRecord" + structure.name.CamelCase() %}
@@ -259,28 +293,62 @@ jobject ToKotlin(JNIEnv* env, const WGPUStringView* s) {
             {{ define_kotlin_to_struct_conversion("ConvertInternal", KotlinRecord, Struct, structure.members, is_structure_converter=True)}}
         {% endif %}
         void ToNative(JNIContext* c, JNIEnv* env, jobject obj, {{ as_cType(structure.name) }}* converted) {
-            {% if _kotlin_members or chain_children[structure.name.get()] %}
+            {% if _kotlin_members or chain_children[structure.name.get()] or _chained_members %}
                 JNIClasses* classes = JNIClasses::getInstance(env);
             {% endif %}
 
             {% if _kotlin_members %}
                 //* Use getters to fill in the Kotlin record that will get converted to our struct.
-                {{KotlinRecord}} kotlinRecord;
+                {{KotlinRecord}} kotlinRecord = {};
+                {% set _non_string_refs = [] %}
+                {% set _string_refs = [] %}
                 {% for member in _kotlin_members %}
-                    CallGetter(env, classes->{{ structure.name.camelCase() }}Get{{ member.name.CamelCase() }}, obj, &kotlinRecord.{{as_varName(member.name)}});
-                {% endfor %}
-
-                //* Fill all struct members from the Kotlin record.
-                ConvertInternal(c, env, kotlinRecord, converted);
-                //* `string view` (jstring) local references are intentionally kept alive here
-                //* because JNIContext retains them until ~JNIContext() releases their pinned
-                //* buffers.
-                {% for member in _kotlin_members %}
-                    {% if member.type.name.get() != 'string view' and (member.type.category in ['object', 'structure', 'callback function', 'function pointer', 'kotlin type'] or (member.length and (member.length != 'constant' or member.constant_length != 1) and (member.type.category == 'enum' or member.type.name.get() in ['char', 'float', 'void', 'int', 'int32_t', 'uint32_t']))) %}
-                        env->DeleteLocalRef(kotlinRecord.{{as_varName(member.name)}});
+                    {% if member.type.name.get() == 'string view' %}
+                        {% do _string_refs.append(member) %}
+                    {% elif member_needs_k2n_local_release(member) %}
+                        {% do _non_string_refs.append(member) %}
                     {% endif %}
                 {% endfor %}
-                {% if chain_children[structure.name.get()] %}
+                {% if _non_string_refs or _string_refs %}
+                    //* `string view` (jstring) local references are released on getter failure,
+                    //* but once ConvertInternal starts they stay alive for ~JNIContext() to
+                    //* release their pinned UTF buffers.
+                    {% if _string_refs %}
+                        bool deleteStringRefs = true;
+                    {% endif %}
+                    struct LocalRefCleanup {
+                        JNIEnv* env;
+                        {{KotlinRecord}}& record;
+                        {% if _string_refs %}
+                            bool& deleteStrings;
+                        {% endif %}
+                        ~LocalRefCleanup() {
+                            {% for member in _non_string_refs %}
+                                env->DeleteLocalRef(record.{{as_varName(member.name)}});
+                            {% endfor %}
+                            {% if _string_refs %}
+                                if (deleteStrings) {
+                                    {% for member in _string_refs %}
+                                        env->DeleteLocalRef(record.{{as_varName(member.name)}});
+                                    {% endfor %}
+                                }
+                            {% endif %}
+                        }
+                    } localRefCleanup{env, kotlinRecord{{ ', deleteStringRefs' if _string_refs }}};
+                {% endif %}
+                {% for member in _kotlin_members %}
+                    CallGetter(env, classes->{{ structure.name.camelCase() }}Get{{ member.name.CamelCase() }}, obj, &kotlinRecord.{{as_varName(member.name)}});
+                    if (env->ExceptionCheck()) {
+                        return;
+                    }
+                {% endfor %}
+
+                {% if _string_refs %}
+                    deleteStringRefs = false;
+                {% endif %}
+                //* Fill all struct members from the Kotlin record.
+                ConvertInternal(c, env, kotlinRecord, converted);
+                {% if chain_children[structure.name.get()] or _chained_members %}
                     //* The chain getters below are JNI calls, which must not run with a pending
                     //* exception.
                     if (env->ExceptionCheck()) {
@@ -294,11 +362,67 @@ jobject ToKotlin(JNIEnv* env, const WGPUStringView* s) {
             {% if structure.chained %}
                 converted->chain = {.sType = WGPUSType_{{ structure.name.CamelCase() }}};
             {% endif %}
+            {% for member in _chained_members %}
+                {% if member.type.name.get() == 'android.view.Surface' and member.chained_member.type.name.get() == 'void *' %}
+                    {
+                        jobject surface = env->CallObjectMethod(obj, classes->{{ structure.name.camelCase() }}Get{{ member.name.CamelCase() }});
+                        if (env->ExceptionCheck()) {
+                            return;
+                        }
+                        if (surface) {
+                            void* window = c->AcquireNativeWindow(surface);
+                            env->DeleteLocalRef(surface);
+                            if (env->ExceptionCheck()) {
+                                return;
+                            }
+                            if (!window) {
+                                env->ThrowNew(classes->javaIllegalArgumentException,
+                                              "Surface must be valid and not released.");
+                                return;
+                            }
+                            auto* out = c->Alloc<{{ as_cType(member.chained_struct.name) }}>();
+                            if (!out) {
+                                return;
+                            }
+                            out->chain = {.next = converted->nextInChain,
+                                          .sType = WGPUSType_{{ member.chained_struct.name.CamelCase() }}};
+                            out->{{ as_varName(member.chained_member.name) }} = window;
+                            converted->nextInChain = &out->chain;
+                        }
+                    }
+                {% elif not member.optional and not member.length and member.type.category == 'native' and member.chained_member.type.category == 'native' and member.type.name.get() in jni_primitives and member.type.name.get() not in ['void', 'void *', 'void const *'] and member.chained_member.type.name.get() not in ['void', 'void *', 'void const *'] %}
+                    {
+                        {{ arg_to_jni_type(member) }} val = {};
+                        CallGetter(env, classes->{{ structure.name.camelCase() }}Get{{ member.name.CamelCase() }}, obj, &val);
+                        if (env->ExceptionCheck()) {
+                            return;
+                        }
+                        auto* out = c->Alloc<{{ as_cType(member.chained_struct.name) }}>();
+                        if (!out) {
+                            return;
+                        }
+                        out->chain = {.next = converted->nextInChain,
+                                      .sType = WGPUSType_{{ member.chained_struct.name.CamelCase() }}};
+                        out->{{ as_varName(member.chained_member.name) }} =
+                            static_cast<{{ as_cType(member.chained_member.type.name) }}>(val);
+                        converted->nextInChain = &out->chain;
+                    }
+                {% else %}
+                    {{ unreachable_code('Unsupported chained member type: ' + member.type.name.get()) }}
+                {% endif %}
+            {% endfor %}
             {% for child in chain_children[structure.name.get()] %}
                 {
                     jobject child = env->CallObjectMethod(obj, classes->{{ structure.name.camelCase() }}Get{{ child.name.CamelCase() }});
+                    if (env->ExceptionCheck()) {
+                        return;
+                    }
                     if (child) {
                         auto out = c->Alloc<{{ as_cType(child.name) }}>();
+                        if (!out) {
+                            env->DeleteLocalRef(child);
+                            return;
+                        }
                         ToNative(c, env, child, out);
                         env->DeleteLocalRef(child);
                         if (env->ExceptionCheck()) {

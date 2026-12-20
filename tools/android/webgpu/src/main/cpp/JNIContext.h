@@ -61,11 +61,19 @@ class JNIContext : dawn::NonMovable {
 
     const char* GetStringUTFChars(jstring s);
 
+    // Acquires an ANativeWindow reference from an android.view.Surface and releases it when this
+    // JNIContext is destroyed. Returns nullptr if the Surface is null or invalid/released.
+    void* AcquireNativeWindow(jobject surface);
+
     template <typename T>
     T* Alloc() {
         static_assert(std::is_trivially_destructible_v<T>);
         static_assert(std::is_trivially_constructible_v<T>);
-        return new (AllocateRaw(sizeof(T), alignof(T))) T();
+        void* ptr = AllocateRaw(sizeof(T), alignof(T));
+        if (ptr == nullptr) {
+            return nullptr;
+        }
+        return new (ptr) T();
     }
 
     template <typename T>
@@ -85,13 +93,19 @@ class JNIContext : dawn::NonMovable {
         return ptr;
     }
 
+    void ReleasePendingCallbacks();
+
     std::vector<std::shared_ptr<struct UserData>> recurringCallbacks;
+    std::vector<std::unique_ptr<struct UserData>> pendingCallbacks;
 
   private:
     void* AllocateRaw(size_t size, size_t alignment);
     void ThrowIllegalArgumentException(const char* message);
 
     std::vector<std::pair<jstring, const char*>> mStringsToRelease;
+#if defined(__ANDROID__)
+    std::vector<void*> mNativeWindowsToRelease;
+#endif
 
     static constexpr size_t kInlineBufferSize = 512;
     alignas(std::max_align_t) std::byte mInlineBuffer[kInlineBufferSize];

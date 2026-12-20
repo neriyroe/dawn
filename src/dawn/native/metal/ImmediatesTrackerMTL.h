@@ -31,6 +31,7 @@
 #include "src/dawn/native/ImmediatesTracker.h"
 #include "src/dawn/native/RenderPipeline.h"
 #include "src/dawn/native/metal/ImmediatesLayoutMTL.h"
+#include "src/dawn/native/metal/PipelineLayoutMTL.h"
 #include "src/dawn/native/metal/StorageBufferLengthTrackerMTL.h"
 
 namespace dawn::native::metal {
@@ -38,8 +39,6 @@ namespace dawn::native::metal {
 class RenderImmediatesTracker
     : public UserImmediatesTrackerBase<RenderImmediates, RenderPipelineBase> {
   public:
-    RenderImmediatesTracker() = default;
-
     void SetClampFragDepth(float minClampFragDepth, float maxClampFragDepth) {
         ClampFragDepthArgs fragDepthArgs;
         fragDepthArgs.minClampFragDepth = minClampFragDepth;
@@ -47,17 +46,33 @@ class RenderImmediatesTracker
 
         UpdateImmediates(offsetof(RenderImmediates, clampFragDepth), fragDepthArgs);
     }
+
+  protected:
+    static constexpr wgpu::ShaderStage kShaderStages =
+        wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
 };
 
-using ComputeImmediatesTracker = UserImmediatesTrackerBase<ComputeImmediates, ComputePipelineBase>;
+class ComputeImmediatesTracker
+    : public UserImmediatesTrackerBase<ComputeImmediates, ComputePipelineBase> {
+  protected:
+    static constexpr wgpu::ShaderStage kShaderStages = wgpu::ShaderStage::Compute;
+};
 
 // Uploads immediates, both external and internal (including storage buffer lengths) through one
 // Metal setBytes call per stage.
 // TODO(crbug.com/366291600): Merge StorageBufferLength in ImmediateTracker
 template <typename T, typename EncoderType>
 class ImmediateTracker : public T {
+    using ImmediateType = typename T::ImmediateType;
+
   public:
-    ImmediateTracker() = default;
+    void SetDynamicOffsets(DynamicOffsetsIndex startOffsetIndex,
+                           ityp::span<DynamicOffsetsIndex, const BufferDynamicOffset> offsets) {
+        DAWN_ASSERT(startOffsetIndex + offsets.size() <= DynamicBufferOffsets{}.size());
+        this->WriteImmediates(offsetof(ImmediateType, dynamicOffsets) +
+                                  size_t{startOffsetIndex} * kImmediateElementByteSize,
+                              SpanAsBytes(offsets));
+    }
 
     // Applies immediates and buffer length data to the Metal command encoder.
     // This method uploads both immediate values and storage buffer lengths
@@ -70,58 +85,60 @@ class ImmediateTracker : public T {
         // Update the stored immediates that have changed
         ImmediateMask pipelineMask = this->mLastPipeline->GetImmediateMask();
         ImmediateMask uploadBits = this->mDirty & pipelineMask;
-        constexpr wgpu::ShaderStage stages =
-            kIsRenderImmediates ? wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment
-                                : wgpu::ShaderStage::Compute;
         for (auto [offset, size] : IterateRanges(uploadBits)) {
             uint32_t immediateContentStartOffset =
                 static_cast<uint32_t>(offset) * kImmediateElementByteSize;
             size_t immediateRangeStartOffset =
                 GetImmediateIndexInPipeline(static_cast<uint32_t>(offset), pipelineMask);
-            WriteImmediateBlocks(stages, immediateRangeStartOffset * kImmediateElementByteSize,
+            WriteImmediateBlocks(T::kShaderStages,
+                                 immediateRangeStartOffset * kImmediateElementByteSize,
                                  this->mContent.GetDataBytes(immediateContentStartOffset,
                                                              size * kImmediateElementByteSize));
         }
 
         uint32_t bufferSizeByteOffset = GetImmediateBufferSizesByteOffset(pipelineMask);
 
-        // Update storage buffer length data that are needed and changed.
-        for (auto stage : IterateStages(lengthTracker->dirtyStages)) {
-            // Sizes must be > 0, otherwise we'll do min(index, bufferSize - 1) and underflow.
-            WriteImmediateBlocks(
-                StageBit(stage), bufferSizeByteOffset,
-                ByteSpanFromRef(lengthTracker->data[stage]).first(lengthTracker->dataSize[stage]));
-        }
+        const PipelineLayout* layout = ToBackend(this->mLastPipeline->GetLayout());
+        PerStage<size_t> uploadSizes{};
+        for (auto stage : IterateStages(T::kShaderStages)) {
+            PerStageBufferIndex bufferCount = layout->GetBufferBindingCount(stage);
+            DAWN_ASSERT(bufferCount <= lengthTracker->data[stage].size());
+            uint32_t bufferSizesSize = sizeof(uint32_t) * uint32_t{bufferCount};
 
-        for (auto stage : IterateStages(stages)) {
-            dirtySize[stage] =
-                Align(bufferSizeByteOffset + lengthTracker->dataSize[stage], kSetBytesAlignment);
+            wgpu::ShaderStage stageBit = StageBit(stage);
+            if (lengthTracker->dirtyStages & stageBit) {
+                // Sizes must be > 0, otherwise we'll do min(index, bufferSize - 1) and underflow.
+                WriteImmediateBlocks(
+                    stageBit, bufferSizeByteOffset,
+                    ByteSpanFromRef(lengthTracker->data[stage]).first(bufferSizesSize));
+            }
+
+            // Buffer sizes are the last thing in the immediates array, so use the end of the buffer
+            // size array to know how much data to upload.
+            uploadSizes[stage] = Align(bufferSizeByteOffset + bufferSizesSize, kSetBytesAlignment);
         }
 
         // Reset StorageBufferLengthTracker dirty stages
         lengthTracker->dirtyStages = wgpu::ShaderStage::None;
 
-        UploadImmediates(encoder);
+        UploadImmediates(encoder, uploadSizes);
 
         // Reset all dirty bits after uploading.
         this->mDirty.reset();
     }
 
   private:
-    static constexpr bool kIsRenderImmediates = std::is_same_v<T, RenderImmediatesTracker>;
-    static constexpr bool kIsComputeImmediates = std::is_same_v<T, ComputeImmediatesTracker>;
-
     // Round up to 16 bytes so the setBytes length covers the size of the constant-buffer struct
     // argument, whose size is rounded up to its largest member alignment (at most 16 bytes, for
     // vec4-class members).
     static constexpr size_t kSetBytesAlignment = 16;
 
-    static constexpr size_t kImmediateStructU32 = kIsRenderImmediates
-                                                      ? sizeof(RenderImmediates) / sizeof(uint32_t)
-                                                      : sizeof(UserImmediates) / sizeof(uint32_t);
+    static constexpr size_t kImmediateStructU32 = sizeof(ImmediateType) / kImmediateElementByteSize;
     static constexpr size_t kMaxImmediateBlockSize =
         Align(kImmediateStructU32 + size_t{kBufferLengthArraySize},
               kSetBytesAlignment / kImmediateElementByteSize);
+    static_assert(kMaxImmediateBlockSize * kImmediateElementByteSize <= 4096,
+                  "Metal setBytes limit is 4KB.");
 
     // Writes data to the immediate block content for the specified shader stages.
     // This is used for both immediates and storage buffer length data.
@@ -138,17 +155,18 @@ class ImmediateTracker : public T {
     }
 
     // Uploads the immediate block content to the Metal render encoder.
-    void UploadImmediates(id<MTLRenderCommandEncoder> renderEncoder) {
+    void UploadImmediates(id<MTLRenderCommandEncoder> renderEncoder,
+                          const PerStage<size_t>& uploadSizes) {
         if (dirtyStages & wgpu::ShaderStage::Vertex) {
             [renderEncoder setVertexBytes:mImmediateBlockContent[SingleShaderStage::Vertex].data()
-                                   length:dirtySize[SingleShaderStage::Vertex]
+                                   length:uploadSizes[SingleShaderStage::Vertex]
                                   atIndex:uint32_t{kImmediateBlockBufferSlot}];
         }
 
         if (dirtyStages & wgpu::ShaderStage::Fragment) {
             [renderEncoder
                 setFragmentBytes:mImmediateBlockContent[SingleShaderStage::Fragment].data()
-                          length:dirtySize[SingleShaderStage::Fragment]
+                          length:uploadSizes[SingleShaderStage::Fragment]
                          atIndex:uint32_t{kImmediateBlockBufferSlot}];
         }
 
@@ -157,13 +175,14 @@ class ImmediateTracker : public T {
     }
 
     // Uploads the immediate block content to the Metal compute encoder.
-    void UploadImmediates(id<MTLComputeCommandEncoder> computeEncoder) {
+    void UploadImmediates(id<MTLComputeCommandEncoder> computeEncoder,
+                          const PerStage<size_t>& uploadSizes) {
         if (dirtyStages == wgpu::ShaderStage::None) {
             return;
         }
 
         [computeEncoder setBytes:mImmediateBlockContent[SingleShaderStage::Compute].data()
-                          length:dirtySize[SingleShaderStage::Compute]
+                          length:uploadSizes[SingleShaderStage::Compute]
                          atIndex:uint32_t{kImmediateBlockBufferSlot}];
 
         // Reset dirty stage.
@@ -174,8 +193,6 @@ class ImmediateTracker : public T {
     // Each stage maintains its own copy of the data combining immediates
     // and buffer length information in a single contiguous block.
     PerStage<std::array<uint32_t, kMaxImmediateBlockSize>> mImmediateBlockContent;
-    // Size of data to upload for each shader stage (in bytes)
-    PerStage<size_t> dirtySize;
     // Tracks which shader stages have dirty data that needs to be uploaded
     wgpu::ShaderStage dirtyStages = wgpu::ShaderStage::None;
 };

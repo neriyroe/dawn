@@ -27,10 +27,29 @@
 
 #include "src/dawn/native/vulkan/CommandRecordingContextVk.h"
 
+#include <utility>
+
 #include "src/dawn/native/vulkan/DeviceVk.h"
+#include "src/dawn/native/vulkan/FencedDeleter.h"
+#include "src/dawn/native/vulkan/TextureVk.h"
 #include "vulkan/vulkan_core.h"
 
 namespace dawn::native::vulkan {
+
+CommandRecordingContext::CommandRecordingContext() = default;
+
+CommandRecordingContext::~CommandRecordingContext() {
+    DAWN_ASSERT(commandBuffer == VK_NULL_HANDLE);
+    DAWN_ASSERT(commandPoolAndBufferList.empty());
+    DAWN_ASSERT(waitSemaphores.empty());
+    DAWN_ASSERT(signalSemaphores.empty());
+    DAWN_ASSERT(tempBuffers.empty());
+    DAWN_ASSERT(specialSyncTextures.empty());
+    DAWN_ASSERT(mappableBuffersForEagerTransition.empty());
+    DAWN_ASSERT(!needsSubmit);
+    DAWN_ASSERT(!used);
+    DAWN_ASSERT(!hasRecordedRenderPass);
+}
 
 void CommandRecordingContext::CheckBufferNeedsEagerTransition(Buffer* buffer,
                                                               wgpu::BufferUsage usage) {
@@ -53,6 +72,37 @@ void CommandRecordingContext::EmitBufferBarrierIfNecessary(Device* device,
 
     device->fn.CmdPipelineBarrier(commandBuffer, barrier.srcStages, barrier.dstStages, 0, 1,
                                   &vkBarrier, 0, nullptr, 0, nullptr);
+}
+
+std::vector<CommandPoolAndBuffer> CommandRecordingContext::AcquireCommands() {
+    commandBuffer = VK_NULL_HANDLE;
+    return std::exchange(commandPoolAndBufferList, {});
+}
+
+void CommandRecordingContext::ResetWaitSemaphores(Device* device) {
+    for (VkSemaphore semaphore : waitSemaphores) {
+        device->GetFencedDeleter()->DeleteWhenUnused(semaphore);
+    }
+    waitSemaphores.clear();
+}
+
+void CommandRecordingContext::Reset(Device* device) {
+    DAWN_ASSERT(commandBuffer == VK_NULL_HANDLE);
+    DAWN_ASSERT(commandPoolAndBufferList.empty());
+
+    ResetWaitSemaphores(device);
+    signalSemaphores.clear();
+
+    tempBuffers.clear();
+    for (const auto& texture : specialSyncTextures) {
+        texture->ResetPendingSemaphore();
+    }
+    specialSyncTextures.clear();
+    mappableBuffersForEagerTransition.clear();
+
+    needsSubmit = false;
+    used = false;
+    hasRecordedRenderPass = false;
 }
 
 }  // namespace dawn::native::vulkan

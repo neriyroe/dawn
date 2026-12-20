@@ -109,9 +109,12 @@ enum class IODirection : uint8_t {
 };
 std::string_view ToString(IODirection value);
 
-/// Annotations that can be associated with a value that are used for shader IO,
-/// e.g. binding_points, @location, being in workgroup address space, etc.
-/// These are a subset of IOAttributes.
+/// Shader IO interface annotations that identify how a value is bound or routed at an entry
+/// point boundary (e.g. `@location`, `@builtin`, `@color`, `@group`+`@binding`, or the
+/// synthetic `<workgroup>`).
+/// Non-void entry point IO values must have exactly one primary annotation; this is distinct
+/// from modifier `IOAttributes` such as `@invariant`, `@interpolate`, `@blend_src`,
+/// `@input_attachment_index`, and `depth_mode`.
 enum class IOAnnotation : uint8_t {
     kBindingPoint,
     kLocation,
@@ -288,6 +291,10 @@ class Validator {
         WalkTypeAndMembers(ctx, arr->ElemType(), IOAttributes{}, impl);
     }
 
+    /// @returns true if @p type is a subgroup matrix or contains one (through structs, arrays, or
+    /// memory views)
+    bool ContainsSubgroupMatrix(const core::type::Type* type);
+
     /// Runs validation to confirm the structural soundness of the module.
     /// Also runs any validation that is not dependent on the entire module being
     /// sound and sets up data structures for later checks.
@@ -368,7 +375,7 @@ class Validator {
     const ir::Function* ContainingFunction(const ir::Instruction* inst);
     Hashset<const ir::Function*, 4> ContainingEndPoints(const ir::Function* f);
 
-    Vector<const IOAttributeChecker*, 4> IOAttributeCheckersFor(const IOAttributes& attr,
+    Vector<const IOAttributeChecker*, 5> IOAttributeCheckersFor(const IOAttributes& attr,
                                                                 bool skip_builtin);
 
     const core::type::Type* GetVectorPtrElementType(const Instruction* inst, size_t idx);
@@ -455,9 +462,11 @@ class Validator {
                                   ShaderIOKind io_kind);
     void ValidateShaderIOAnnotations(const Value* msg_anchor,
                                      const core::type::Type* ty,
-                                     const std::optional<BindingPoint>& binding_point,
                                      const IOAttributes& attr,
                                      ShaderIOKind kind);
+    bool CheckLocationType(const core::type::Type* ty,
+                           FunctionRef<diag::Diagnostic&()> make_diag,
+                           std::string_view subject);
     bool CheckStructMemberAttributes(const core::type::StructMember* member,
                                      FunctionRef<diag::Diagnostic&()> make_diag);
 

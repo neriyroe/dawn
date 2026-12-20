@@ -292,7 +292,7 @@ void RenderEncoderBase::APIDrawIndirect(BufferBase* indirectBuffer, uint64_t ind
                 // used as an indirect buffer.
                 mUsageTracker.BufferUsedAs(indirectBuffer, kIndirectBufferForFrontendValidation);
             } else {
-                cmd->indirectBuffer = indirectBuffer;
+                cmd->indirectBuffer = mEncodingContext->KeepAlive(indirectBuffer);
                 cmd->indirectOffset = indirectOffset;
                 mIndirectDrawMetadata.AddUnvalidatedIndirectDraw();
 
@@ -359,7 +359,7 @@ void RenderEncoderBase::APIDrawIndexedIndirect(BufferBase* indirectBuffer,
                 // used as an indirect buffer.
                 mUsageTracker.BufferUsedAs(indirectBuffer, kIndirectBufferForFrontendValidation);
             } else {
-                cmd->indirectBuffer = indirectBuffer;
+                cmd->indirectBuffer = mEncodingContext->KeepAlive(indirectBuffer);
                 cmd->indirectOffset = indirectOffset;
                 mIndirectDrawMetadata.AddUnvalidatedIndirectDraw();
 
@@ -439,10 +439,12 @@ void RenderEncoderBase::APIMultiDrawIndirect(BufferBase* indirectBuffer,
             MultiDrawIndirectCmd* cmd =
                 allocator->Allocate<MultiDrawIndirectCmd>(Command::MultiDrawIndirect);
 
-            cmd->indirectBuffer = indirectBuffer;
+            cmd->indirectBuffer = mEncodingContext->KeepAlive(indirectBuffer);
             cmd->indirectOffset = indirectOffset;
             cmd->maxDrawCount = maxDrawCount;
-            cmd->drawCountBuffer = drawCountBuffer;
+            if (drawCountBuffer != nullptr) {
+                cmd->drawCountBuffer = mEncodingContext->KeepAlive(drawCountBuffer);
+            }
             cmd->drawCountOffset = drawCountBufferOffset;
 
             bool duplicateBaseVertexInstance =
@@ -546,10 +548,12 @@ void RenderEncoderBase::APIMultiDrawIndexedIndirect(BufferBase* indirectBuffer,
             MultiDrawIndexedIndirectCmd* cmd =
                 allocator->Allocate<MultiDrawIndexedIndirectCmd>(Command::MultiDrawIndexedIndirect);
 
-            cmd->indirectBuffer = indirectBuffer;
+            cmd->indirectBuffer = mEncodingContext->KeepAlive(indirectBuffer);
             cmd->indirectOffset = indirectOffset;
             cmd->maxDrawCount = maxDrawCount;
-            cmd->drawCountBuffer = drawCountBuffer;
+            if (drawCountBuffer != nullptr) {
+                cmd->drawCountBuffer = mEncodingContext->KeepAlive(drawCountBuffer);
+            }
             cmd->drawCountOffset = drawCountBufferOffset;
 
             bool duplicateBaseVertexInstance =
@@ -591,8 +595,8 @@ void RenderEncoderBase::APIMultiDrawIndexedIndirect(BufferBase* indirectBuffer,
         indirectOffset, maxDrawCount, drawCountBuffer, drawCountBufferOffset);
 }
 
-bool RenderEncoderBase::SetPipelineCommon(RenderPipelineBase* pipeline) {
-    return mEncodingContext->TryEncode(
+void RenderEncoderBase::APISetPipeline(RenderPipelineBase* pipeline) {
+    mEncodingContext->TryEncode(
         this,
         [&](CommandAllocator* allocator) -> MaybeValError {
             if (IsValidationEnabled()) {
@@ -621,7 +625,7 @@ bool RenderEncoderBase::SetPipelineCommon(RenderPipelineBase* pipeline) {
 
             SetRenderPipelineCmd* cmd =
                 allocator->Allocate<SetRenderPipelineCmd>(Command::SetRenderPipeline);
-            cmd->pipeline = pipeline;
+            cmd->pipeline = mEncodingContext->KeepAlive(pipeline);
 
             return {};
         },
@@ -676,7 +680,7 @@ void RenderEncoderBase::APISetIndexBuffer(BufferBase* buffer,
 
             SetIndexBufferCmd* cmd =
                 allocator->Allocate<SetIndexBufferCmd>(Command::SetIndexBuffer);
-            cmd->buffer = buffer;
+            cmd->buffer = mEncodingContext->KeepAlive(buffer);
             cmd->format = format;
             cmd->offset = offset;
             cmd->size = size;
@@ -744,7 +748,7 @@ void RenderEncoderBase::APISetVertexBuffer(uint32_t slot,
                 SetVertexBufferCmd* cmd =
                     allocator->Allocate<SetVertexBufferCmd>(Command::SetVertexBuffer);
                 cmd->slot = vbSlot;
-                cmd->buffer = buffer;
+                cmd->buffer = mEncodingContext->KeepAlive(buffer);
                 cmd->offset = offset;
                 cmd->size = size;
 

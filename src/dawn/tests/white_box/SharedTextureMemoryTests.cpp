@@ -696,6 +696,7 @@ void SharedTextureMemoryTests::CheckFourColors(wgpu::Device& deviceObj,
         case wgpu::TextureFormat::RGBA8Unorm:
         case wgpu::TextureFormat::BGRA8Unorm:
         case wgpu::TextureFormat::RGBA16Float:
+        case wgpu::TextureFormat::RGBA16Unorm:
             expectedColors = {
                 utils::RGBA8::kGreen,
                 utils::RGBA8::kRed,
@@ -752,6 +753,7 @@ void SharedTextureMemoryTests::CheckCleared(wgpu::Device& deviceObj,
         case wgpu::TextureFormat::BGRA8Unorm:
         case wgpu::TextureFormat::RGB10A2Unorm:
         case wgpu::TextureFormat::RGBA16Float:
+        case wgpu::TextureFormat::RGBA16Unorm:
             expectedAlpha = 0;
             break;
         default:
@@ -2795,6 +2797,73 @@ TEST_P(SharedTextureMemoryTests, RenderThenTextureDestroyBeforeEndAccessThenSamp
         wgpu::SharedTextureMemoryEndAccessState endState = {};
         auto backendEndState = GetParam().mBackend->ChainEndState(&endState);
         memories[0].EndAccess(textures[0], &endState);
+
+        std::vector<wgpu::SharedFence> sharedFences(endState.fenceCount);
+        for (size_t i = 0; i < endState.fenceCount; ++i) {
+            sharedFences[i] = utils::ImportFenceTo(devices[1], endState.fences[i]);
+        }
+        beginDesc.fenceCount = endState.fenceCount;
+        beginDesc.fences = sharedFences.data();
+        beginDesc.signaledValueCount = endState.signaledValueCount;
+        beginDesc.signaledValues = endState.signaledValues;
+        beginDesc.concurrentRead = false;
+        beginDesc.initialized = endState.initialized;
+        backendBeginState = GetParam().mBackend->ChainBeginState(&beginDesc, endState);
+
+        memories[1].BeginAccess(textures[1], &beginDesc);
+        devices[1].GetQueue().Submit(1, &commandBuffer1);
+        memories[1].EndAccess(textures[1], &endState);
+
+        CheckFourColors(devices[1], textures[1].GetFormat(), colorTarget);
+    }
+}
+
+// Test writing to a texture memory on one device with Queue::WriteTexture, then sampling it using
+// another device. Destroy the texture from the first device before the write was submitted and
+// before performing EndAccess. The write must still be submitted with the proper synchronization,
+// and the second device should still be able to wait on the first device and see the results.
+TEST_P(SharedTextureMemoryTests, WriteTextureThenTextureDestroyBeforeEndAccessThenSample) {
+    // TODO(crbug.com/523272965): Produces incorrect result on Pixel 10.
+    DAWN_SUPPRESS_TEST_IF(IsAndroid() && IsImgTec() && IsVulkan());
+
+    // crbug.com/358166479
+    DAWN_SUPPRESS_TEST_IF(IsLinux() && IsNvidia() && IsVulkan());
+
+    // crbug.com/475503907
+    DAWN_SUPPRESS_TEST_IF(IsOpenGLES() && IsImgTec());
+
+    std::vector<wgpu::Device> devices = {device, CreateDevice()};
+    for (const auto& memories :
+         GetParam().mBackend->CreatePerDeviceSharedTextureMemoriesFilterByUsage(
+             devices, wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::TextureBinding,
+             GetParam().mLayerCount)) {
+        wgpu::SharedTextureMemoryProperties properties;
+        memories[0].GetProperties(&properties);
+        if (properties.format != wgpu::TextureFormat::RGBA8Unorm) {
+            continue;
+        }
+
+        // Create two textures from each memory.
+        wgpu::Texture textures[] = {memories[0].CreateTexture(), memories[1].CreateTexture()};
+
+        // Make a command buffer that samples the texture on the second device.
+        auto [commandBuffer1, colorTarget] =
+            MakeCheckBySamplingCommandBuffer(devices[1], textures[1]);
+
+        wgpu::SharedTextureMemoryBeginAccessDescriptor beginDesc = {};
+        beginDesc.concurrentRead = false;
+        beginDesc.initialized = false;
+        auto backendBeginState = GetParam().mBackend->ChainInitialBeginState(&beginDesc);
+        memories[0].BeginAccess(textures[0], &beginDesc);
+
+        // Write the texture without submitting, then destroy it before performing EndAccess.
+        WriteFourColorsToRGBA8Texture(devices[0], textures[0]);
+        textures[0].Destroy();
+
+        wgpu::SharedTextureMemoryEndAccessState endState = {};
+        auto backendEndState = GetParam().mBackend->ChainEndState(&endState);
+        memories[0].EndAccess(textures[0], &endState);
+        EXPECT_TRUE(endState.initialized);
 
         std::vector<wgpu::SharedFence> sharedFences(endState.fenceCount);
         for (size_t i = 0; i < endState.fenceCount; ++i) {

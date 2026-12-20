@@ -99,11 +99,14 @@ class ResourceAllocatorManager {
 
     void Tick(ExecutionSerial lastCompletedSerial);
 
+    void ReduceMemoryUsage(ExecutionSerial completedSerial);
+
+    // Returns the last serial that an object is pending deletion after or
+    // kBeginningOfGPUTime if no objects are pending deletion.
+    ExecutionSerial GetLastPendingDeletionSerial() const;
+
     uint64_t GetTotalAllocatedMemory() const;
     uint64_t GetTotalUsedMemory() const;
-
-    void ReduceMemoryUsage(ExecutionSerial completedSerial);
-    ExecutionSerial GetLastPendingDeletionSerial() const;
 
   private:
     void FreeRecycledAllocations();

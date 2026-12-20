@@ -217,6 +217,7 @@ set(end2end_sources
     "end2end/ShaderBuiltinPartialConstArgsErrorTests.cpp"
     "end2end/ShaderF16Tests.cpp"
     "end2end/ShaderIOPolyfillTests.cpp"
+    "end2end/ShaderMatrixLowering.cpp"
     "end2end/ShaderModuleCachingTests.cpp"
     "end2end/ShaderPoisonTests.cpp"
     "end2end/ShaderPrintTests.cpp"
@@ -434,6 +435,7 @@ if (DAWN_ENABLE_OPENGLES)
         "white_box/GLDeferredWorkTests.cpp"
         "white_box/GLFramebufferCompletenessTests.cpp"
         "white_box/GLGraphicsResetTests.cpp"
+        "white_box/GLMakeCurrentTests.cpp"
         "white_box/GLTextureWrappingTests.cpp"
         "white_box/GLUncheckedErrorTests.cpp"
     )
@@ -615,6 +617,7 @@ set(unittest_sources
     "${Dawn_SOURCE_DIR}/src/dawn/wire/server/ServerMemoryTransferService_mock.h"
     "${Dawn_SOURCE_DIR}/src/utils/assert_test.cc"
     "${Dawn_SOURCE_DIR}/src/utils/heap_array_test.cc"
+    "${Dawn_SOURCE_DIR}/src/utils/json_test.cc"
     "${Dawn_SOURCE_DIR}/src/utils/numeric_test.cc"
     "${Dawn_SOURCE_DIR}/src/utils/span_tests.cc"
     "${Dawn_SOURCE_DIR}/src/utils/typed_integer_tests.cc"
@@ -676,7 +679,9 @@ set(unittest_sources
     "unittests/native/BlobCacheTests.cpp"
     "unittests/native/BlobTests.cpp"
     "unittests/native/BufferBaseTests.cpp"
+    "unittests/native/BufferTextureCopyOversizedRowTests.cpp"
     "unittests/native/CacheRequestTests.cpp"
+    "unittests/native/CmdRefsTests.cpp"
     "unittests/native/CommandBufferEncodingTests.cpp"
     "unittests/native/CreatePipelineAsyncEventTests.cpp"
     "unittests/native/DestroyObjectTests.cpp"
@@ -693,6 +698,7 @@ set(unittest_sources
     "unittests/native/StreamTests.cpp"
     "unittests/validation/BindGroupValidationTests.cpp"
     "unittests/validation/BufferValidationTests.cpp"
+    "unittests/validation/CommandBufferLifetimeTests.cpp"
     "unittests/validation/CommandBufferValidationTests.cpp"
     "unittests/validation/CompatValidationTests.cpp"
     "unittests/validation/ComputeIndirectValidationTests.cpp"
@@ -817,6 +823,7 @@ if (DAWN_ENABLE_VULKAN)
     list(APPEND unittest_sources
         "unittests/validation/YCbCrValidationTests.cpp"
         "unittests/vulkan/MemoryTypeSelectorTests.cpp"
+        "unittests/vulkan/VulkanInfoTests.cpp"
     )
     list(APPEND unittest_conditional_private_depends Vulkan::Headers)
 

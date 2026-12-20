@@ -380,6 +380,12 @@ void RequestSwapchainInterposer(VulkanSwapchainInterposer hook) {
     MutableSwapchainInterposer() = hook;
 }
 
+VulkanAllocationCallbacks::~VulkanAllocationCallbacks() = default;
+
+VulkanInstanceDescriptor::VulkanInstanceDescriptor() {
+    sType = wgpu::SType::VulkanInstanceDescriptor;
+}
+
 RequestAdapterOptionsVulkanUUIDs::RequestAdapterOptionsVulkanUUIDs() {
     sType = wgpu::SType::RequestAdapterOptionsVulkanUUIDs;
 }

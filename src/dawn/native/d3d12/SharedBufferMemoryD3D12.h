@@ -34,6 +34,7 @@
 #include "src/dawn/native/Error.h"
 #include "src/dawn/native/SharedBufferMemory.h"
 #include "src/dawn/native/d3d12/HeapD3D12.h"
+#include "src/dawn/native/d3d12/SharedHostMemory.h"
 #include "src/dawn/native/d3d12/d3d12_platform.h"
 
 namespace dawn::native::d3d12 {
@@ -57,6 +58,9 @@ class SharedBufferMemory final : public SharedBufferMemoryBase {
         const SharedBufferMemoryHostPointerDescriptor* descriptor);
 
     ID3D12Resource* GetD3DResource() const;
+    // Returns the shared host memory if this shared buffer memory was created from a host pointer,
+    // or nullptr otherwise.
+    SharedHostMemory* GetHostMemory() const;
 
   private:
     SharedBufferMemory(Device* device,
@@ -90,7 +94,7 @@ class SharedBufferMemory final : public SharedBufferMemoryBase {
 
     std::unique_ptr<Heap> mHeap;
     ComPtr<ID3D12Resource> mResource;
-    std::optional<WGPUDisposeCallbackInfo> mHostPointerDispose;
+    Ref<SharedHostMemory> mHostMemory;
 };
 
 }  // namespace dawn::native::d3d12

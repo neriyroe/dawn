@@ -31,11 +31,11 @@
 #include <bitset>
 #include <memory>
 #include <string>
-#include <vector>
 
-#include "partition_alloc/pointers/raw_ptr_exclusion.h"
 #include "src/dawn/common/Constants.h"
 #include "src/dawn/native/AttachmentState.h"
+#include "src/dawn/native/CmdRefed.h"
+#include "src/dawn/native/CmdRefs.h"
 #include "src/dawn/native/CommandAllocator.h"
 #include "src/dawn/native/Error.h"
 #include "src/dawn/native/Forward.h"
@@ -49,7 +49,7 @@ namespace dawn::native {
 struct RenderBundleDescriptor;
 class RenderBundleEncoder;
 
-class RenderBundleBase : public ApiObjectBase {
+class RenderBundleBase : public ApiObjectBase, public CmdRefed {
   public:
     RenderBundleBase(RenderBundleEncoder* encoder,
                      const RenderBundleDescriptor* descriptor,
@@ -89,14 +89,18 @@ class RenderBundleBase : public ApiObjectBase {
     bool UsesResourceTable() const;
     uint64_t GetDrawCount() const;
     const RenderPassResourceUsage& GetResourceUsage() const;
+    const CmdRefs& GetReferences() const;
     const IndirectDrawMetadata& GetIndirectDrawMetadata();
-    const std::vector<RenderPipelineBase*>& GetUsedRenderPipelines() const;
 
   protected:
     void DestroyImpl(DestroyReason reason) override;
 
   private:
     RenderBundleBase(DeviceBase* device, ErrorTag errorTag, StringView label);
+
+    // Declared before mCommands, mIndirectDrawMetadata, and mResourceUsage so that references are
+    // destroyed last.
+    CmdRefs mReferences;
 
     CommandIterator mCommands;
     std::unique_ptr<BackendRecording> mBackendRecording;
@@ -107,10 +111,6 @@ class RenderBundleBase : public ApiObjectBase {
     bool mUsesResourceTable = false;
     uint64_t mDrawCount = 0;
     RenderPassResourceUsage mResourceUsage;
-    // Pipelines used in this render bundle (tracked when BackendPipelineDeferredCreation is
-    // enabled). Intentionally left as raw pointers instead of raw_ptr<T> since they are kept alive
-    // by Ref<...> in mCommands and cleared before FreeCommands(&mCommands) in DestroyImpl().
-    RAW_PTR_EXCLUSION std::vector<RenderPipelineBase*> mUsedRenderPipelines;
     std::string mEncoderLabel;
 };
 

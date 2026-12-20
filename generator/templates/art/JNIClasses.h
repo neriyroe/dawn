@@ -24,6 +24,7 @@
 // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+{% from 'art/api_jni_types.cpp' import needs_global_clz with context %}
 
 #ifndef WEBGPU_JNI_JNICLASSES_H_
 #define WEBGPU_JNI_JNICLASSES_H_
@@ -50,23 +51,44 @@ class ScopedJVMAttachment {
     bool mNeedsDetach = false;
 };
 
+// Manages pending JNI exceptions and temporary local references across a single native->Kotlin
+// callback invocation. On an already-attached thread (`needsDetach == false`), if an earlier
+// callback in the same Dawn call (for example, inside wgpuInstanceProcessEvents or
+// wgpuDeviceDestroy) left a pending exception on `env`, this temporarily clears it so the current
+// callback can run cleanly without being dropped or triggering CheckJNI errors, then restores it
+// on exit (attaching any newly thrown exception via Throwable.addSuppressed). On a newly attached
+// native worker thread (`needsDetach == true`), any exception thrown during the callback is
+// forwarded to the thread's UncaughtExceptionHandler (falling back to
+// Thread.getDefaultUncaughtExceptionHandler() when the thread uses its ThreadGroup or returns no
+// handler), calling std::abort() if no handler is configured or if the handler itself throws so
+// execution does not return into Dawn's native worker loop.
+class ScopedCallbackException {
+  public:
+    ScopedCallbackException(JNIEnv* env, bool needsDetach, jint localFrameCapacity = 16);
+    ~ScopedCallbackException();
+
+    ScopedCallbackException(const ScopedCallbackException&) = delete;
+    ScopedCallbackException& operator=(const ScopedCallbackException&) = delete;
+
+    bool HasLocalFrame() const { return mHasLocalFrame; }
+
+  private:
+    JNIEnv* mEnv = nullptr;
+    bool mNeedsDetach = false;
+    bool mHasLocalFrame = false;
+    jthrowable mSavedException = nullptr;
+};
+
 class JNIClasses {
     public:
          static JNIClasses* getInstance(JNIEnv* env);
-         // Forwards any pending JNI exception on `env` (must be non-null) to the current thread's
-         // UncaughtExceptionHandler, falling back to Thread.getDefaultUncaughtExceptionHandler()
-         // when the thread uses its ThreadGroup or returns no handler. Unlike JVM
-         // Thread.dispatchUncaughtException(), which ignores exceptions thrown by
-         // uncaughtException() on a terminating Java thread, this deliberately calls std::abort()
-         // if no handler is configured or if the handler itself throws, so execution does not
-         // return into Dawn's native worker loop.
-         void DispatchPendingException(JNIEnv* env) const;
         {% for entity in has_kotlin_classes %}
-            {% if entity.category != 'structure' or entity.needs_n2k %}
+            {% if needs_global_clz(entity) %}
                 jclass {{ entity.name.camelCase() }};
             {% endif %}
             {% if entity.category == 'callback function' %}
                 jclass {{ entity.name.camelCase() }}Runnable;
+                jmethodID {{ entity.name.camelCase() }}RunnableCtor;
             {% elif entity.category == 'object' %}
                 jfieldID {{ entity.name.camelCase() }}Handle;
                 jmethodID {{ entity.name.camelCase() }}Ctor;
@@ -85,9 +107,14 @@ class JNIClasses {
             {% endif %}
         {% endfor %}
         jclass gpuCallbackRunnable;
+        jmethodID gpuCallbackRunnableCtor;
         jclass gpuCallbackErrorTypeRunnable;
+        jmethodID gpuCallbackErrorTypeRunnableCtor;
         jclass gpuCallbackVoidRunnable;
+        jmethodID gpuCallbackVoidRunnableCtor;
         jclass dawnException;
+        jclass webGpuException;
+        jmethodID webGpuExceptionCtor;
         jclass stringClass;
         jclass gpuHardwareBufferExternalTexture;
         jmethodID gpuHardwareBufferExternalTextureCtor;
@@ -97,7 +124,9 @@ class JNIClasses {
         jclass javaIllegalStateException;
         jclass javaUnsupportedOperationException;
         jclass javaThread;
+        jmethodID executorExecute;
         jmethodID objectToString;
+        jmethodID throwableAddSuppressed;
         jmethodID threadCurrentThread;
         jmethodID threadGetUncaughtExceptionHandler;
         jmethodID threadGetThreadGroup;
@@ -105,14 +134,11 @@ class JNIClasses {
         jmethodID uncaughtExceptionHandlerUncaughtException;
         jmethodID pfdGetFd;
         // Special handling for GPUImportedHardwareBuffer, to prevent lookup on every frame.
-        jfieldID originX;
-        jfieldID originY;
-        jfieldID extentWidth;
-        jfieldID extentHeight;
-        jfieldID colorSpacePrimaries;
-        jfieldID colorSpaceTransfer;
-        jfieldID colorSpaceYCbCrRange;
-        jfieldID colorSpaceYCbCrMatrix;
+        {% for entity in has_kotlin_classes if entity.category == 'structure' %}
+            {% for field in entity.extra_jni_fields | default([]) %}
+                jfieldID {{ field.name }};
+            {% endfor %}
+        {% endfor %}
     private:
         JNIClasses(JNIEnv *env);
 };

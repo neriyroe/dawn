@@ -44,6 +44,7 @@
 #include "src/dawn/native/Queue.h"
 #include "src/dawn/native/Sampler.h"
 #include "src/dawn/native/ShaderModule.h"
+#include "src/dawn/native/Texture.h"
 #include "src/utils/assert.h"
 #include "src/utils/compiler.h"
 
@@ -78,9 +79,11 @@ ResultOrError<Ref<BufferBase>> CreateBufferFromData(DeviceBase* device,
 
 ResultOrError<Ref<PipelineLayoutBase>> MakeBasicPipelineLayout(
     DeviceBase* device,
-    const Ref<BindGroupLayoutBase>& bindGroupLayout) {
+    const Ref<BindGroupLayoutBase>& bindGroupLayout,
+    uint32_t immediateSize) {
     PipelineLayoutDescriptor descriptor;
     descriptor.bindGroupLayouts = SpanFromRef<BindGroupIndex>(bindGroupLayout.Get());
+    descriptor.immediateSize = immediateSize;
     return device->CreatePipelineLayout(&descriptor);
 }
 

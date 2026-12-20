@@ -609,6 +609,9 @@ class CopyTextureForBrowser_Formats
         if (SupportsFeatures({wgpu::FeatureName::TextureFormatsTier1})) {
             requiredFeatures.push_back(wgpu::FeatureName::TextureFormatsTier1);
         }
+        if (SupportsFeatures({wgpu::FeatureName::RG11B10UfloatRenderable})) {
+            requiredFeatures.push_back(wgpu::FeatureName::RG11B10UfloatRenderable);
+        }
         return requiredFeatures;
     }
 
@@ -1143,6 +1146,8 @@ TEST_P(CopyTextureForBrowser_Basic, VerifyCopyFromLargeTexture) {
     DAWN_SUPPRESS_TEST_IF(IsOpenGL() && IsLinux());
     // TODO(crbug.com/477645284): Fails on Mac Intel with Metal Shader Validation.
     DAWN_SUPPRESS_TEST_IF(IsMetal() && IsIntel() && IsFullBackendValidationEnabled());
+    // TODO(crbug.com/363031535): Broken with argument buffers on Intel.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsIntel() && HasToggleEnabled("metal_use_argument_buffers"));
 
     DoBasicCopyTest({899, 999});
 }
@@ -1153,6 +1158,8 @@ TEST_P(CopyTextureForBrowser_Basic, VerifyFlipY) {
     DAWN_SUPPRESS_TEST_IF(IsOpenGL() && IsLinux());
     // TODO(crbug.com/477645284): Fails on Mac Intel with Metal Shader Validation.
     DAWN_SUPPRESS_TEST_IF(IsMetal() && IsIntel() && IsFullBackendValidationEnabled());
+    // TODO(crbug.com/363031535): Broken with argument buffers on Intel.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsIntel() && HasToggleEnabled("metal_use_argument_buffers"));
 
     wgpu::CopyTextureForBrowserOptions options = {};
     options.flipY = true;

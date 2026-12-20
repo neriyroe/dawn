@@ -120,6 +120,7 @@ function(tint_default_compile_options TARGET)
     -Wno-lifetime-safety-experimental
     # Kept for compatibility with pre-Clang 24 toolchains:
     -Wno-lifetime-safety-invalidation
+    -Wno-missing-designated-field-initializers
     -Wno-experimental-lifetime-safety-field-origin-escape
   )
 
@@ -154,6 +155,7 @@ function(tint_default_compile_options TARGET)
       /wd4127 # conditional expression is constant
       /wd4201 # nonstandard extension used: nameless struct/union (Comes from protobuf library)
       /wd4244 # 'conversion' conversion from 'type1' to 'type2', possible loss of data
+      /wd4245 # conversion from 'int' to 'uint16_t', signed/unsigned mismatch (Comes from protobuf library)
       /wd4267 # 'var' : conversion from 'size_t' to 'type', possible loss of data
       /wd4324 # 'struct_name' : structure was padded due to __declspec(align())
       /wd4458 # declaration of 'identifier' hides class member
@@ -489,6 +491,14 @@ function(tint_target_add_external_dependencies TARGET KIND)
       target_link_libraries(${TARGET} PRIVATE ${CMAKE_DL_LIBS})
     elseif(${DEPENDENCY} STREQUAL "dxc-include")
       target_include_directories(${TARGET} PRIVATE "${DAWN_THIRD_PARTY_DIR}/directx-shader-compiler/src/include")
+      if(NOT WIN32)
+        # WinAdapter.h needs include for wsl/winadapter.h and include/wsl/stubs
+        # for rpcndr.h. Tint does not need the Direct3D headers in include/directx.
+        target_include_directories(${TARGET} PRIVATE
+          "${DAWN_THIRD_PARTY_DIR}/directx-headers/src/include"
+          "${DAWN_THIRD_PARTY_DIR}/directx-headers/src/include/wsl/stubs"
+        )
+      endif()
     elseif(${DEPENDENCY} STREQUAL "glslang")
       target_link_libraries(${TARGET} PRIVATE glslang)
       if(NOT MSVC)
