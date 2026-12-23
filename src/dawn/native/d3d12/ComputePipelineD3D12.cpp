@@ -155,6 +155,9 @@ ResultOrUnknownError<Extent3D> ComputePipeline::InitializeImpl() {
         cacheTimer.RecordMicroseconds("D3D12.CreateComputePipelineState.CacheHit");
     }
 
+    // Only the blob cache reads the key, which holds the bytecode of every stage.
+    mCacheKey = CacheKey();
+
     SetLabelImpl();
 
     return {compiledShader.workgroupSize};

@@ -191,6 +191,7 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
     // The mesh blobs arrive signed from an offline DXC, so DXC at runtime is not a precondition.
     if (mDeviceInfo.supportsMeshShaderTier1 && mDeviceInfo.highestSupportedShaderModel >= 65) {
         EnableFeature(Feature::DawnMeshShader);
+        EnableFeature(Feature::DawnMeshShaderIndirect);
     }
 
     // ShaderF16 features require DXC version being 1.4 or higher, shader model supporting 6.2 or

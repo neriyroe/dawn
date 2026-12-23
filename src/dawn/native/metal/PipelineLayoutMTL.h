@@ -63,6 +63,8 @@ struct BufferSlots {
     char mImmediates;
 };
 static_assert(sizeof(BufferSlots) == 31);
+// Native object and mesh functions name this slot themselves.
+static_assert(offsetof(BufferSlots, mImmediates) == 30);
 
 }  // namespace detail
 

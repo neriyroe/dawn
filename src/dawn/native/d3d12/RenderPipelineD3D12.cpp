@@ -601,6 +601,9 @@ MaybeUnknownError RenderPipeline::InitializeImpl() {
         cacheTimer.RecordMicroseconds("D3D12.CreateGraphicsPipelineState.CacheHit");
     }
 
+    // Only the blob cache reads the key, which holds the bytecode of every stage.
+    mCacheKey = CacheKey();
+
     SetLabelImpl();
 
     return {};

@@ -1060,6 +1060,21 @@ MaybeError CommandBuffer::RecordRenderPass(
                 break;
             }
 
+            case Command::DrawMeshTasksIndirect: {
+                DrawMeshTasksIndirectCmd* draw = iter->NextCommand<DrawMeshTasksIndirectCmd>();
+                bindGroups.Apply(encoder, &immediates);
+                immediates.Apply(encoder, &storageBufferLengths);
+
+                Buffer* buffer = ToBackend(draw->indirectBuffer.Get());
+                DAWN_ASSERT(buffer != nullptr);
+                buffer->TrackUsage();
+
+                lastPipeline->GetMeshPipeline()->DrawIndirect(encoder, buffer->GetMTLBuffer(),
+                                                              draw->indirectOffset);
+                didDrawInCurrentOcclusionQuery = true;
+                break;
+            }
+
             case Command::DrawIndexed: {
                 DrawIndexedCmd* draw = iter->NextCommand<DrawIndexedCmd>();
 

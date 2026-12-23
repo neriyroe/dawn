@@ -57,6 +57,9 @@ class MeshPipeline {
         BindGroup* group,
         ityp::span<DynamicOffsetsIndex, const BufferDynamicOffset> dynamicOffsets) const;
     void Draw(id<MTLRenderCommandEncoder> encoder, MTLSize groupCount) const;
+    void DrawIndirect(id<MTLRenderCommandEncoder> encoder,
+                      id<MTLBuffer> indirectBuffer,
+                      NSUInteger indirectOffset) const;
     uint64_t GetMaxTaskGroups() const;
 
   private:

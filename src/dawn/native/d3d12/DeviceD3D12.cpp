@@ -182,6 +182,14 @@ MaybeError Device::Initialize(const UnpackedPtr<DeviceDescriptor>& descriptor) {
     programDesc.ByteStride = kDrawIndexedIndirectSize;
     DAWN_TRY_ASSIGN(mDrawIndexedIndirectSignature, CreateCommandSignature(programDesc, nullptr));
 
+    // A runtime older than mesh shaders rejects the argument type.
+    if (HasFeature(Feature::DawnMeshShaderIndirect)) {
+        argumentDesc.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
+        programDesc.ByteStride = kDrawMeshTasksIndirectSize;
+        DAWN_TRY_ASSIGN(mDrawMeshTasksIndirectSignature,
+                        CreateCommandSignature(programDesc, nullptr));
+    }
+
     DAWN_TRY(DeviceBase::Initialize(descriptor, std::move(queue)));
     DAWN_TRY(EnsureCompilerLibraries());
 
@@ -313,6 +321,10 @@ const CommandSignature& Device::GetDrawIndirectSignature() const {
 
 const CommandSignature& Device::GetDrawIndexedIndirectSignature() const {
     return mDrawIndexedIndirectSignature;
+}
+
+const CommandSignature& Device::GetDrawMeshTasksIndirectSignature() const {
+    return mDrawMeshTasksIndirectSignature;
 }
 
 // Ensure DXC if use_dxc toggles are set and validated.

@@ -73,6 +73,7 @@ enum class Command : uint32_t {
     DrawIndirect,
     DrawIndexedIndirect,
     DrawMeshTasks,
+    DrawMeshTasksIndirect,
     MultiDrawIndirect,
     MultiDrawIndexedIndirect,
     EndComputePass,
@@ -260,6 +261,12 @@ struct DrawMeshTasksCmd {
     uint32_t groupCountX = 0;
     uint32_t groupCountY = 0;
     uint32_t groupCountZ = 0;
+};
+
+// Apart from DrawIndirectCmd, whose draws the indirect metadata numbers; this one is never numbered.
+struct DrawMeshTasksIndirectCmd {
+    RefedByCmd<BufferBase> indirectBuffer;
+    uint64_t indirectOffset = 0;
 };
 
 struct DrawIndexedCmd {

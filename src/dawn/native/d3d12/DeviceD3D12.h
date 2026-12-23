@@ -94,6 +94,8 @@ class Device final : public d3d::Device {
     const CommandSignature& GetDispatchIndirectSignature() const;
     const CommandSignature& GetDrawIndirectSignature() const;
     const CommandSignature& GetDrawIndexedIndirectSignature() const;
+    /** Empty unless the device has DawnMeshShaderIndirect. */
+    const CommandSignature& GetDrawMeshTasksIndirectSignature() const;
 
     MutexProtected<ResidencyManager>& GetResidencyManager() const;
 
@@ -264,6 +266,7 @@ class Device final : public d3d::Device {
     CommandSignature mDispatchIndirectSignature;
     CommandSignature mDrawIndirectSignature;
     CommandSignature mDrawIndexedIndirectSignature;
+    CommandSignature mDrawMeshTasksIndirectSignature;
 
     MutexProtected<SerialQueue<ExecutionSerial, ComPtr<IUnknown>>> mUsedComObjectRefs;
 

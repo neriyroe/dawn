@@ -421,6 +421,7 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
         mDeviceInfo.meshShaderFeatures.meshShader == VK_TRUE &&
         DefaultsToSpirv14(GetInstance()->GetPlatform())) {
         EnableFeature(Feature::DawnMeshShader);
+        EnableFeature(Feature::DawnMeshShaderIndirect);
     }
 
     // unclippedDepth=true translates to depthClamp=true, which implicitly disables clipping.
@@ -1730,6 +1731,7 @@ FeatureValidationResult PhysicalDevice::ValidateFeatureSupportedWithTogglesImpl(
         // Mesh pipelines need SPIR-V 1.4, which only a device's toggles can turn off; adapter-stage
         // toggles may not be asked about a device toggle at all.
         case wgpu::FeatureName::DawnMeshShader:
+        case wgpu::FeatureName::DawnMeshShaderIndirect:
             if (toggles.GetStage() == ToggleStage::Device && toggles.IsSet(Toggle::UseSpirv14) &&
                 !toggles.IsEnabled(Toggle::UseSpirv14)) {
                 return FeatureValidationResult(absl::StrFormat(

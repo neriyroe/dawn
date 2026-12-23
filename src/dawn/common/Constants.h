@@ -82,6 +82,7 @@ inline constexpr uint32_t kMaxUniformBuffersPerShaderStage = 12;
 inline constexpr uint64_t kDispatchIndirectSize = 3 * sizeof(uint32_t);
 inline constexpr uint64_t kDrawIndirectSize = 4 * sizeof(uint32_t);
 inline constexpr uint64_t kDrawIndexedIndirectSize = 5 * sizeof(uint32_t);
+inline constexpr uint64_t kDrawMeshTasksIndirectSize = 3 * sizeof(uint32_t);
 
 // Non spec defined constants.
 inline constexpr float kLodMin = 0.0;

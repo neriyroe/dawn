@@ -485,10 +485,13 @@ void ResourceAllocatorManager::Tick(ExecutionSerial completedSerial) {
     }
 
     mLastUploadTrim = completedSerial;
-    constexpr size_t kIdleUploadHeaps = (32ull << 20) / kMinHeapSize;
+    // Streaming that stopped for longer keeps no more than its next burst starts with.
+    constexpr ExecutionSerial kIdleSubmissions(4096u);
+    const bool idle = completedSerial - mLastLargeUpload >= kIdleSubmissions;
+    const size_t idleHeaps = ((idle ? 8ull : 32ull) << 20) / kMinHeapSize;
     for (auto kind : {ResourceHeapKind::Upload_OnlyBuffers,
                       ResourceHeapKind::Upload_AllBuffersAndTextures}) {
-        mPooledHeapAllocators[static_cast<size_t>(kind)]->TrimRecycledAllocations(kIdleUploadHeaps, 1);
+        mPooledHeapAllocators[static_cast<size_t>(kind)]->TrimRecycledAllocations(idleHeaps, 1);
     }
 }
 

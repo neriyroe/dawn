@@ -47,6 +47,8 @@ namespace {
 
 static constexpr uint32_t kImmediatesRegisterSpace = kMaxBindGroups + 4;
 static constexpr uint32_t kImmediatesBaseRegister = 0;
+// Native DXIL names this register itself.
+static_assert(kImmediatesRegisterSpace == 8 && kImmediatesBaseRegister == 0);
 
 // Keep this last as we need a large range of register spaces for resource table descriptors,
 // one per resource type. For example, for all texture types, we need 26 spaces.

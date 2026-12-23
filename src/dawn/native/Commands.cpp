@@ -96,6 +96,10 @@ void SkipCommand(CommandIterator* commands, Command type) {
             commands->NextCommand<DrawMeshTasksCmd>();
             break;
 
+        case Command::DrawMeshTasksIndirect:
+            commands->NextCommand<DrawMeshTasksIndirectCmd>();
+            break;
+
         case Command::DrawIndexedIndirect:
             commands->NextCommand<DrawIndexedIndirectCmd>();
             break;

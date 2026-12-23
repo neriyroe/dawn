@@ -2602,7 +2602,8 @@
             {"value": 67, "name": "shared texture memory DXGI Y410", "tags": ["dawn", "native"]},
             {"value": 68, "name": "dawn mesh shader", "tags": ["dawn"]},
             {"value": 69, "name": "dawn multi planar plane copy", "tags": ["dawn"]},
-            {"value": 70, "name": "shared texture memory DXGI Y210", "tags": ["dawn", "native"]}
+            {"value": 70, "name": "shared texture memory DXGI Y210", "tags": ["dawn", "native"]},
+            {"value": 71, "name": "dawn mesh shader indirect", "tags": ["dawn"]}
         ]
     },
     "filter mode": {
@@ -3319,6 +3320,14 @@
               ]
             },
             {
+              "name": "draw mesh tasks indirect",
+              "tags": ["dawn"],
+              "args": [
+                    {"name": "indirect buffer", "type": "buffer"},
+                    {"name": "indirect offset", "type": "uint64_t"}
+              ]
+            },
+            {
                 "name": "insert debug marker",
                 "args": [
                     {"name": "marker label", "type": "string view"}
@@ -3572,6 +3581,14 @@
                     {"name": "group count x", "type": "uint32_t"},
                     {"name": "group count y", "type": "uint32_t", "default": "1"},
                     {"name": "group count z", "type": "uint32_t", "default": "1"}
+              ]
+            },
+            {
+              "name": "draw mesh tasks indirect",
+              "tags": ["dawn"],
+              "args": [
+                    {"name": "indirect buffer", "type": "buffer"},
+                    {"name": "indirect offset", "type": "uint64_t"}
               ]
             },
             {

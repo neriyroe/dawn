@@ -450,6 +450,7 @@ MaybeError VulkanFunctions::LoadDeviceProcs(VkInstance instance,
 
     if (deviceInfo.HasExt(DeviceExt::MeshShader)) {
         GET_DEVICE_PROC(CmdDrawMeshTasksEXT);
+        GET_DEVICE_PROC(CmdDrawMeshTasksIndirectEXT);
     }
 
     if (deviceInfo.HasExt(DeviceExt::Swapchain)) {

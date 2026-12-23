@@ -1005,7 +1005,8 @@ class NativeBundle final : public RenderBundleBase::BackendRecording {
     }
 
   private:
-    // Indirect draws can reference pass-specific validation output. Only cache direct work.
+    // Classic indirect draws can reference pass-specific validation output. Only cache direct work and
+    // mesh draws, whose indirect form names its buffer as recorded.
     static bool PrepareDescriptors(RenderBundleBase* bundle,
                                    ShaderVisibleDescriptorAllocator* views,
                                    ShaderVisibleDescriptorAllocator* samplers,
@@ -1025,11 +1026,13 @@ class NativeBundle final : public RenderBundleBase::BackendRecording {
                     break;
                 }
                 case Command::DrawMeshTasks:
+                case Command::DrawMeshTasksIndirect:
                     *usesMesh = true;
                     [[fallthrough]];
                 case Command::Draw:
                 case Command::DrawIndexed:
                 case Command::SetRenderPipeline:
+                case Command::SetImmediates:
                 case Command::SetVertexBuffer:
                 case Command::SetIndexBuffer:
                     SkipCommand(iter, type);
@@ -2185,6 +2188,22 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* commandConte
                 immediates.Apply(recording);
                 recording->GetCommandList6()->DispatchMesh(draw->groupCountX, draw->groupCountY,
                                                            draw->groupCountZ);
+                break;
+            }
+
+            case Command::DrawMeshTasksIndirect: {
+                DrawMeshTasksIndirectCmd* draw = iter->NextCommand<DrawMeshTasksIndirectCmd>();
+
+                DAWN_TRY(bindings->Apply(recording, &immediates));
+                immediates.Apply(recording);
+
+                // Recorded on `list`, which is a native bundle's own list while one records; the
+                // batcher only writes to the pass's.
+                ID3D12CommandSignature* signature =
+                    device->GetDrawMeshTasksIndirectSignature().signature.Get();
+                list->ExecuteIndirect(signature, 1,
+                                      ToBackend(draw->indirectBuffer.Get())->GetD3D12Resource(),
+                                      draw->indirectOffset, nullptr, 0);
                 break;
             }
 

@@ -155,6 +155,8 @@ MaybeError Device::Initialize(const UnpackedPtr<DeviceDescriptor>& descriptor) {
         functions->CmdDrawIndexedIndirect = NoopDrawFunction<PFN_vkCmdDrawIndexedIndirect>::Fun;
         if (mDeviceInfo.HasExt(DeviceExt::MeshShader)) {
             functions->CmdDrawMeshTasksEXT = NoopDrawFunction<PFN_vkCmdDrawMeshTasksEXT>::Fun;
+            functions->CmdDrawMeshTasksIndirectEXT =
+                NoopDrawFunction<PFN_vkCmdDrawMeshTasksIndirectEXT>::Fun;
         }
     }
 

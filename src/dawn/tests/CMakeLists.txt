@@ -717,6 +717,7 @@ set(unittest_sources
     "unittests/validation/IndexBufferValidationTests.cpp"
     "unittests/validation/InternalUsageValidationTests.cpp"
     "unittests/validation/LabelTests.cpp"
+    "unittests/validation/MeshTasksIndirectValidationTests.cpp"
     "unittests/validation/MinimumBufferSizeValidationTests.cpp"
     "unittests/validation/MultiDrawIndirectValidationTests.cpp"
     "unittests/validation/MultipleDeviceTests.cpp"

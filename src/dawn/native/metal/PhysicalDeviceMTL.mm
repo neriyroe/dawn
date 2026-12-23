@@ -659,6 +659,10 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
         if ([*mDevice supportsFamily:MTLGPUFamilyApple7]) {
             EnableFeature(Feature::DawnMeshShader);
         }
+        // Metal's feature table lists indirect mesh draw arguments from Apple9 on.
+        if ([*mDevice supportsFamily:MTLGPUFamilyApple9]) {
+            EnableFeature(Feature::DawnMeshShaderIndirect);
+        }
     }
 
 #if (defined(__MAC_11_0) && __MAC_OS_X_VERSION_MIN_REQUIRED >= __MAC_11_0) || \

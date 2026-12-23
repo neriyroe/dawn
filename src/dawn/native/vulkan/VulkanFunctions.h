@@ -403,6 +403,7 @@ struct VulkanFunctions {
 
     // VK_EXT_mesh_shader
     VkFn<PFN_vkCmdDrawMeshTasksEXT> CmdDrawMeshTasksEXT = nullptr;
+    VkFn<PFN_vkCmdDrawMeshTasksIndirectEXT> CmdDrawMeshTasksIndirectEXT = nullptr;
 
 #if defined(VK_USE_PLATFORM_FUCHSIA)
     // VK_FUCHSIA_external_memory

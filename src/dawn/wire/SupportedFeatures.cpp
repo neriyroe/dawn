@@ -138,6 +138,7 @@ bool IsFeatureSupported(WGPUFeatureName feature) {
         case WGPUFeatureName_TextureCompressionUnaligned:
         case WGPUFeatureName_DawnAllowUndefinedLoadStoreOp:
         case WGPUFeatureName_DawnMeshShader:
+        case WGPUFeatureName_DawnMeshShaderIndirect:
             return true;
     }
 

@@ -39,9 +39,14 @@ namespace {
 class MetalMeshShaderTests : public DawnTest {
   protected:
     std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
-        return SupportsFeatures({wgpu::FeatureName::DawnMeshShader})
-                   ? std::vector{wgpu::FeatureName::DawnMeshShader}
-                   : std::vector<wgpu::FeatureName>{};
+        std::vector<wgpu::FeatureName> features;
+        for (const auto feature :
+             {wgpu::FeatureName::DawnMeshShader, wgpu::FeatureName::DawnMeshShaderIndirect}) {
+            if (SupportsFeatures({feature})) {
+                features.push_back(feature);
+            }
+        }
+        return features;
     }
 
     wgpu::ShaderModule NativeModule(wgpu::ShaderStage stage,
@@ -60,8 +65,10 @@ class MetalMeshShaderTests : public DawnTest {
         return device.CreateShaderModule(&descriptor);
     }
 
-    void CheckCompactedPayload(bool bundle) {
+    void CheckCompactedPayload(bool bundle, bool indirect = false) {
         DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::DawnMeshShader));
+        DAWN_TEST_UNSUPPORTED_IF(
+            indirect && !device.HasFeature(wgpu::FeatureName::DawnMeshShaderIndirect));
         const char* taskSource = R"(
             #include <metal_stdlib>
             using namespace metal;
@@ -133,6 +140,19 @@ class MetalMeshShaderTests : public DawnTest {
             wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
         auto group = utils::MakeBindGroup(device, groupLayout, {{0, result}});
         auto renderPass = utils::CreateBasicRenderPass(device, 1, 1);
+        // The first record's copies are all culled: it draws nothing, before or after the second.
+        const std::array<uint32_t, 6> counts = {4, 0, 1, 4, 3, 1};
+        auto countBuffer = utils::CreateBufferFromData(device, counts.data(), sizeof(counts),
+                                                       wgpu::BufferUsage::Indirect);
+        auto draw = [&](auto& encoder) {
+            if (indirect) {
+                encoder.DrawMeshTasksIndirect(countBuffer, 0);
+                encoder.DrawMeshTasksIndirect(countBuffer, 3 * sizeof(uint32_t));
+                encoder.DrawMeshTasksIndirect(countBuffer, 0);
+            } else {
+                encoder.DrawMeshTasks(4, 3, 1);
+            }
+        };
         auto commands = device.CreateCommandEncoder();
         auto pass = commands.BeginRenderPass(&renderPass.renderPassInfo);
         if (bundle) {
@@ -142,7 +162,7 @@ class MetalMeshShaderTests : public DawnTest {
             auto encoder = device.CreateRenderBundleEncoder(&bundleDescriptor);
             encoder.SetPipeline(pipeline);
             encoder.SetBindGroup(0, group);
-            encoder.DrawMeshTasks(4, 3, 1);
+            draw(encoder);
             auto recorded = encoder.Finish();
             for (uint32_t iteration = 0; iteration < 100; ++iteration) {
                 pass.ExecuteBundles(1, &recorded);
@@ -151,7 +171,7 @@ class MetalMeshShaderTests : public DawnTest {
             pass.SetPipeline(pipeline);
             pass.SetBindGroup(0, group);
             for (uint32_t iteration = 0; iteration < 100; ++iteration) {
-                pass.DrawMeshTasks(4, 3, 1);
+                draw(pass);
             }
         }
         pass.End();
@@ -164,6 +184,108 @@ class MetalMeshShaderTests : public DawnTest {
             }
         }
         EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), result, 0, expected.size());
+    }
+
+    // Object and mesh functions each read the immediates set last, across a partial change and a pipeline switch.
+    void CheckImmediates(bool bundle) {
+        DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::DawnMeshShader));
+        const char* taskSource = R"(
+            #include <metal_stdlib>
+            using namespace metal;
+            struct Payload { uint value; };
+            [[object, max_total_threads_per_threadgroup(1), max_total_threadgroups_per_mesh_grid(1)]]
+            void entry(constant array<uint, 12>& words [[buffer(30)]],
+                       object_data Payload& payload [[payload]], mesh_grid_properties grid) {
+                payload.value = words[0];
+                grid.set_threadgroups_per_grid(uint3(1));
+            }
+        )";
+        const char* meshSource = R"(
+            #include <metal_stdlib>
+            using namespace metal;
+            struct Payload { uint value; };
+            struct Vertex { float4 position [[position]]; };
+            [[mesh, max_total_threads_per_threadgroup(1)]]
+            void entry(constant array<uint, 12>& words [[buffer(30)]],
+                       object_data const Payload& payload [[payload]],
+                       device atomic_uint* result [[buffer(0)]],
+                       mesh<Vertex, void, 3, 1, topology::triangle> output) {
+                atomic_fetch_add_explicit(result, payload.value * 1000 + words[11],
+                                          memory_order_relaxed);
+                output.set_primitive_count(0);
+            }
+        )";
+        wgpu::BindGroupLayoutEntry entry;
+        entry.binding = 0;
+        entry.visibility = wgpu::ShaderStage::Task | wgpu::ShaderStage::Mesh;
+        entry.buffer.type = wgpu::BufferBindingType::Storage;
+        wgpu::BindGroupLayoutDescriptor groupDescriptor;
+        groupDescriptor.entryCount = 1;
+        groupDescriptor.entries = &entry;
+        auto groupLayout = device.CreateBindGroupLayout(&groupDescriptor);
+        wgpu::PipelineLayoutDescriptor layoutDescriptor;
+        layoutDescriptor.bindGroupLayoutCount = 1;
+        layoutDescriptor.bindGroupLayouts = &groupLayout;
+        layoutDescriptor.immediateSize = 12 * sizeof(uint32_t);
+        auto layout = device.CreatePipelineLayout(&layoutDescriptor);
+
+        wgpu::DawnNativeBinding binding;
+        binding.group = 0;
+        binding.binding = 0;
+        binding.type = wgpu::BufferBindingType::Storage;
+        binding.metalIndex = WGPU_LIMIT_U32_UNDEFINED;
+        wgpu::DawnMeshStage task;
+        task.module = NativeModule(wgpu::ShaderStage::Task, taskSource, binding);
+        binding.metalIndex = 0;
+        wgpu::DawnMeshPipelineState mesh;
+        mesh.task = &task;
+        mesh.mesh.module = NativeModule(wgpu::ShaderStage::Mesh, meshSource, binding);
+        std::array<wgpu::RenderPipeline, 2> pipelines;
+        for (uint32_t index = 0; index < pipelines.size(); ++index) {
+            utils::ComboRenderPipelineDescriptor descriptor;
+            descriptor.layout = layout;
+            descriptor.nextInChain = &mesh;
+            descriptor.primitive.cullMode = index ? wgpu::CullMode::Back : wgpu::CullMode::None;
+            descriptor.cFragment.module = utils::CreateShaderModule(
+                device, "@fragment fn main() -> @location(0) vec4f { return vec4f(1.0); }");
+            pipelines[index] = device.CreateRenderPipeline(&descriptor);
+        }
+
+        auto result = utils::CreateBufferFromData<uint32_t>(
+            device, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc, {0});
+        auto group = utils::MakeBindGroup(device, groupLayout, {{0, result}});
+        auto draw = [&](auto& encoder) {
+            std::array<uint32_t, 12> words = {};
+            words[0] = 1;
+            words[11] = 2;
+            encoder.SetBindGroup(0, group);
+            encoder.SetPipeline(pipelines[0]);
+            encoder.SetImmediates(0, words.data(), sizeof(words));
+            encoder.DrawMeshTasks(1, 1, 1);
+            words[11] = 5;
+            encoder.SetImmediates(11 * sizeof(uint32_t), &words[11], sizeof(uint32_t));
+            encoder.DrawMeshTasks(1, 1, 1);
+            encoder.SetPipeline(pipelines[1]);
+            encoder.DrawMeshTasks(1, 1, 1);
+        };
+        auto renderPass = utils::CreateBasicRenderPass(device, 1, 1);
+        auto commands = device.CreateCommandEncoder();
+        auto pass = commands.BeginRenderPass(&renderPass.renderPassInfo);
+        if (bundle) {
+            wgpu::RenderBundleEncoderDescriptor descriptor;
+            descriptor.colorFormatCount = 1;
+            descriptor.colorFormats = &renderPass.colorFormat;
+            auto encoder = device.CreateRenderBundleEncoder(&descriptor);
+            draw(encoder);
+            auto recorded = encoder.Finish();
+            pass.ExecuteBundles(1, &recorded);
+        } else {
+            draw(pass);
+        }
+        pass.End();
+        auto command = commands.Finish();
+        queue.Submit(1, &command);
+        EXPECT_BUFFER_U32_EQ(1002u + 1005u + 1005u, result, 0);
     }
 
     void CheckDispatch(bool bundle, bool object = true) {
@@ -304,12 +426,28 @@ TEST_P(MetalMeshShaderTests, BundleMeshOnlyPipelineSwitch) {
     CheckDispatch(true, false);
 }
 
+TEST_P(MetalMeshShaderTests, DirectImmediates) {
+    CheckImmediates(false);
+}
+
+TEST_P(MetalMeshShaderTests, BundleImmediates) {
+    CheckImmediates(true);
+}
+
 TEST_P(MetalMeshShaderTests, CompactedPayloadAcrossObjectGroups) {
     CheckCompactedPayload(false);
 }
 
 TEST_P(MetalMeshShaderTests, CompactedPayloadAcrossBundleReplay) {
     CheckCompactedPayload(true);
+}
+
+TEST_P(MetalMeshShaderTests, IndirectPayloadAcrossObjectGroups) {
+    CheckCompactedPayload(false, true);
+}
+
+TEST_P(MetalMeshShaderTests, IndirectPayloadAcrossBundleReplay) {
+    CheckCompactedPayload(true, true);
 }
 
 DAWN_INSTANTIATE_TEST(MetalMeshShaderTests, MetalBackend());

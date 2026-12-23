@@ -77,10 +77,15 @@ class ImmediateTracker : public T {
     // Applies immediates and buffer length data to the Metal command encoder.
     // This method uploads both immediate values and storage buffer lengths
     // to a single buffer, with buffer lengths appended after immediates.
-    // The data is uploaded using setVertexBytes/setFragmentBytes for render passes
-    // or setBytes for compute passes.
+    // The data is uploaded using setVertexBytes/setFragmentBytes for render passes, also
+    // setObjectBytes/setMeshBytes for mesh pipelines, or setBytes for compute passes.
     void Apply(EncoderType encoder, StorageBufferLengthTracker* lengthTracker) {
         DAWN_ASSERT(this->mLastPipeline != nullptr);
+
+        // Native object and mesh functions read the same block, and no buffer lengths after it.
+        const wgpu::ShaderStage nativeStages =
+            this->mLastPipeline->GetStageMask() &
+            (wgpu::ShaderStage::Task | wgpu::ShaderStage::Mesh);
 
         // Update the stored immediates that have changed
         ImmediateMask pipelineMask = this->mLastPipeline->GetImmediateMask();
@@ -90,7 +95,7 @@ class ImmediateTracker : public T {
                 static_cast<uint32_t>(offset) * kImmediateElementByteSize;
             size_t immediateRangeStartOffset =
                 GetImmediateIndexInPipeline(static_cast<uint32_t>(offset), pipelineMask);
-            WriteImmediateBlocks(T::kShaderStages,
+            WriteImmediateBlocks(T::kShaderStages | nativeStages,
                                  immediateRangeStartOffset * kImmediateElementByteSize,
                                  this->mContent.GetDataBytes(immediateContentStartOffset,
                                                              size * kImmediateElementByteSize));
@@ -116,6 +121,9 @@ class ImmediateTracker : public T {
             // Buffer sizes are the last thing in the immediates array, so use the end of the buffer
             // size array to know how much data to upload.
             uploadSizes[stage] = Align(bufferSizeByteOffset + bufferSizesSize, kSetBytesAlignment);
+        }
+        for (auto stage : IterateStages(nativeStages)) {
+            uploadSizes[stage] = Align(bufferSizeByteOffset, kSetBytesAlignment);
         }
 
         // Reset StorageBufferLengthTracker dirty stages
@@ -168,6 +176,20 @@ class ImmediateTracker : public T {
                 setFragmentBytes:mImmediateBlockContent[SingleShaderStage::Fragment].data()
                           length:uploadSizes[SingleShaderStage::Fragment]
                          atIndex:uint32_t{kImmediateBlockBufferSlot}];
+        }
+
+        if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
+            if (dirtyStages & wgpu::ShaderStage::Task) {
+                [renderEncoder setObjectBytes:mImmediateBlockContent[SingleShaderStage::Task].data()
+                                       length:uploadSizes[SingleShaderStage::Task]
+                                      atIndex:uint32_t{kImmediateBlockBufferSlot}];
+            }
+
+            if (dirtyStages & wgpu::ShaderStage::Mesh) {
+                [renderEncoder setMeshBytes:mImmediateBlockContent[SingleShaderStage::Mesh].data()
+                                     length:uploadSizes[SingleShaderStage::Mesh]
+                                    atIndex:uint32_t{kImmediateBlockBufferSlot}];
+            }
         }
 
         // Reset dirty stage.

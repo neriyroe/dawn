@@ -105,6 +105,9 @@ ResultOrUnknownError<NSPRef<id<MTLRenderPipelineState>>> MeshPipeline::Initializ
             }
 
             std::set<std::pair<BindingInfoType, uint32_t>> occupied;
+            if (layout->GetImmediateDataRangeByteSize() > 0) {
+                occupied.emplace(BindingInfoType::Buffer, uint32_t{kImmediateBlockBufferSlot});
+            }
             for (const auto& binding : module->GetNativeBindings()) {
                 if (binding.metalIndex == WGPU_LIMIT_U32_UNDEFINED) {
                     continue;
@@ -208,6 +211,17 @@ void MeshPipeline::Draw(id<MTLRenderCommandEncoder> encoder, MTLSize groupCount)
         [encoder drawMeshThreadgroups:groupCount
             threadsPerObjectThreadgroup:mObjectWorkgroupSize
               threadsPerMeshThreadgroup:mMeshWorkgroupSize];
+    }
+}
+
+void MeshPipeline::DrawIndirect(id<MTLRenderCommandEncoder> encoder,
+                                id<MTLBuffer> indirectBuffer,
+                                NSUInteger indirectOffset) const {
+    if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
+        [encoder drawMeshThreadgroupsWithIndirectBuffer:indirectBuffer
+                                   indirectBufferOffset:indirectOffset
+                            threadsPerObjectThreadgroup:mObjectWorkgroupSize
+                              threadsPerMeshThreadgroup:mMeshWorkgroupSize];
     }
 }
 

@@ -150,6 +150,50 @@ void RenderEncoderBase::APIDrawMeshTasks(uint32_t groupCountX,
         "encoding %s.DrawMeshTasks(%u, %u, %u).", this, groupCountX, groupCountY, groupCountZ);
 }
 
+void RenderEncoderBase::APIDrawMeshTasksIndirect(BufferBase* indirectBuffer,
+                                                 uint64_t indirectOffset) {
+    mEncodingContext->TryEncode(
+        this,
+        [&](CommandAllocator* allocator) -> MaybeValError {
+            if (IsValidationEnabled()) {
+                DAWN_INVALID_IF(!GetDevice()->HasFeature(Feature::DawnMeshShaderIndirect),
+                                "DrawMeshTasksIndirect used without %s enabled.",
+                                wgpu::FeatureName::DawnMeshShaderIndirect);
+                DAWN_TRY(GetDevice()->ValidateObject(indirectBuffer));
+                DAWN_TRY(ValidateCanUseAs(indirectBuffer, wgpu::BufferUsage::Indirect));
+                DAWN_TRY(mCommandBufferState.ValidateCanDrawMeshTasks());
+                if (!GetDevice()->HasFlexibleTextureViews()) {
+                    DAWN_TRY(mCommandBufferState.ValidateNoDifferentTextureViewsOnSameTexture());
+                }
+
+                DAWN_INVALID_IF(indirectOffset % 4 != 0,
+                                "Indirect offset (%u) is not a multiple of 4.", indirectOffset);
+
+                DAWN_INVALID_IF(
+                    indirectOffset >= indirectBuffer->GetSize() ||
+                        kDrawMeshTasksIndirectSize > indirectBuffer->GetSize() - indirectOffset,
+                    "Indirect offset (%u) is out of bounds of indirect buffer %s size (%u).",
+                    indirectOffset, indirectBuffer, indirectBuffer->GetSize());
+            }
+
+            DrawMeshTasksIndirectCmd* cmd =
+                allocator->Allocate<DrawMeshTasksIndirectCmd>(Command::DrawMeshTasksIndirect);
+            cmd->indirectBuffer = mEncodingContext->KeepAlive(indirectBuffer);
+            cmd->indirectOffset = indirectOffset;
+
+            // The counts are trusted, so the buffer itself is always the argument buffer, and
+            // mIndirectDrawMetadata, which numbers the draws that validation rewrites, skips it.
+            mUsageTracker.BufferUsedAs(indirectBuffer,
+                                       kIndirectBufferForFrontendValidation |
+                                           kIndirectBufferForBackendResourceTracking);
+
+            mDrawCount++;
+
+            return {};
+        },
+        "encoding %s.DrawMeshTasksIndirect(%s, %u).", this, indirectBuffer, indirectOffset);
+}
+
 void RenderEncoderBase::APIDraw(uint32_t vertexCount,
                                 uint32_t instanceCount,
                                 uint32_t firstVertex,

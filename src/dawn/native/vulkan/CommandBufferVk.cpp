@@ -1965,6 +1965,22 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* recordingCon
                 break;
             }
 
+            case Command::DrawMeshTasksIndirect: {
+                DrawMeshTasksIndirectCmd* draw = iter->NextCommand<DrawMeshTasksIndirectCmd>();
+
+                Buffer* indirectBuffer = ToBackend(draw->indirectBuffer.Get());
+                DAWN_ASSERT(indirectBuffer != nullptr);
+
+                DAWN_TRY(state.SyncAndRun([&](const VulkanFunctions& vk, VkCommandBuffer commands) {
+                    vk.CmdDrawMeshTasksIndirectEXT(commands, indirectBuffer->GetHandle(),
+                                                   static_cast<VkDeviceSize>(draw->indirectOffset),
+                                                   1, 0);
+                }));
+
+                workCommandCount++;
+                break;
+            }
+
             case Command::MultiDrawIndirect: {
                 MultiDrawIndirectCmd* cmd = iter->NextCommand<MultiDrawIndirectCmd>();
 
