@@ -70,21 +70,9 @@ VkPresentModeKHR ToVulkanPresentMode(wgpu::PresentMode mode) {
     DAWN_UNREACHABLE();
 }
 
-uint32_t MinImageCountForPresentMode(VkPresentModeKHR mode) {
-    switch (mode) {
-        case VK_PRESENT_MODE_IMMEDIATE_KHR:
-            return 2;
-        // Three for a paced chain: the acquire blocks until the engine hands an image back, and with two
-        // that is only after the last present flipped, which serialises CPU and GPU inside one refresh.
-        case VK_PRESENT_MODE_FIFO_KHR:
-        case VK_PRESENT_MODE_FIFO_RELAXED_KHR:
-        case VK_PRESENT_MODE_MAILBOX_KHR:
-            return 3;
-        default:
-            break;
-    }
-    DAWN_UNREACHABLE();
-}
+// Three in every present mode: the acquire blocks until the engine hands an image back, and with two that
+// is only after the last present flipped, or uncapped after the GPU finished it, so CPU and GPU take turns.
+constexpr uint32_t kMinImageCount = 3;
 
 ResultOrError<UniqueVkHandle<VkSemaphore>> CreateSemaphore(Device* device) {
     VkSemaphoreCreateInfo createInfo;
@@ -428,9 +416,7 @@ ResultOrError<SwapChain::Config> SwapChain::ChooseConfig(
     // surface capabilities. maxImageCount = 0 means there is no limit.
     DAWN_ASSERT(surfaceInfo.capabilities.maxImageCount == 0 ||
                 surfaceInfo.capabilities.minImageCount <= surfaceInfo.capabilities.maxImageCount);
-    uint32_t targetCount = MinImageCountForPresentMode(config.presentMode);
-
-    targetCount = std::max(targetCount, surfaceInfo.capabilities.minImageCount);
+    uint32_t targetCount = std::max(kMinImageCount, surfaceInfo.capabilities.minImageCount);
     if (surfaceInfo.capabilities.maxImageCount != 0) {
         targetCount = std::min(targetCount, surfaceInfo.capabilities.maxImageCount);
     }

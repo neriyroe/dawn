@@ -47,9 +47,8 @@ namespace {
 uint32_t PresentModeToBufferCount(wgpu::PresentMode mode) {
     switch (mode) {
         // Three everywhere, so one can be on screen, one queued and one being drawn. With two, the frame
-        // just shown has to be released by the flip before the GPU may start the next one into it, and an
-        // uncapped chain stalls the GPU for that release on every frame; a synced one has the frame-latency
-        // waitable below allowing a single queued frame, so CPU and GPU serialise inside one refresh.
+        // just shown has to be released by the flip before the GPU may start the next one into it, so an
+        // uncapped chain stalls the GPU for that release on every frame.
         case wgpu::PresentMode::Immediate:
         case wgpu::PresentMode::Fifo:
         case wgpu::PresentMode::Mailbox:
@@ -312,10 +311,10 @@ MaybeError SwapChain::InitializeSwapChainFromScratch() {
 
     DAWN_TRY(ConfigureColorSpace());
 
-    // With the waitable object the app absorbs the present queue's wait itself, so queue no more
-    // frames than there are back buffers to rotate through.
+    // With the waitable object the app absorbs the present queue's wait itself. The queue has room for
+    // every back buffer, and an app that wants a shorter one waits on the object once more than it presents.
     if (mConfig.swapChainFlags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) {
-        DAWN_TRY(CheckHRESULT(mDXGISwapChain->SetMaximumFrameLatency(mConfig.bufferCount - 1),
+        DAWN_TRY(CheckHRESULT(mDXGISwapChain->SetMaximumFrameLatency(mConfig.bufferCount),
                               "IDXGISwapChain2::SetMaximumFrameLatency"));
         mFrameLatencyWaitableObject =
             SystemHandle::Acquire(mDXGISwapChain->GetFrameLatencyWaitableObject());
