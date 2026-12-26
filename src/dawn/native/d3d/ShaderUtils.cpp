@@ -32,6 +32,7 @@
 #include <utility>
 #include <vector>
 
+#include "dawn/dawn_version.h"
 #include "dawn/platform/DawnPlatform.h"
 #include "src/dawn/native/d3d/BlobD3D.h"
 #include "src/dawn/native/d3d/D3DCompilationRequest.h"
@@ -142,11 +143,28 @@ std::vector<const wchar_t*> GetDXCArguments(std::wstring_view entryPointNameW,
     return arguments;
 }
 
-ResultOrError<ComPtr<IDxcBlob>> CompileShaderDXC(const d3d::D3DBytecodeCompilationRequest& r,
-                                                 const std::string& entryPointName,
-                                                 const std::string& hlslSource,
-                                                 const wchar_t* hlslVersion,
-                                                 bool dumpShadersOnFailure) {
+// Only the DXC output is portable. Tint still validates the current device and derives metadata.
+CacheKey DXILKey(const std::string& source, const std::vector<const wchar_t*>& arguments) {
+    CacheKey options;
+    for (const wchar_t* argument : arguments) {
+        StreamIn(&options, std::wstring_view(argument));
+    }
+
+    Sha3_256 digest;
+    digest.Update({options});
+    digest.Update(std::as_bytes(std::span(source)));
+
+    CacheKey key;
+    StreamIn(&key, "Dawn.DXIL.1", kDawnVersion, digest.Finalize());
+    return key;
+}
+
+ResultOrError<Blob> CompileShaderDXC(DeviceBase* device,
+                                    const d3d::D3DBytecodeCompilationRequest& r,
+                                    const std::string& entryPointName,
+                                    const std::string& hlslSource,
+                                    const wchar_t* hlslVersion,
+                                    bool dumpShadersOnFailure) {
     DxcBuffer dxcBuffer{};
     dxcBuffer.Ptr = hlslSource.c_str();
     dxcBuffer.Size = hlslSource.length();
@@ -158,6 +176,13 @@ ResultOrError<ComPtr<IDxcBlob>> CompileShaderDXC(const d3d::D3DBytecodeCompilati
     // Note that the contents in `arguments` shouldn't be mutated or moved around as some of the
     // pointers in this vector don't have static lifetime.
     std::vector<const wchar_t*> arguments = GetDXCArguments(entryPointW, r, hlslVersion);
+    auto key = DXILKey(hlslSource, arguments);
+    auto lease = device->GetBlobCache()->AcquireCompilation(key);
+    Blob cached = device->LoadCachedBlob(key);
+    if (!cached.Empty()) {
+        return std::move(cached);
+    }
+
     ComPtr<IDxcResult> result;
     DAWN_TRY(CheckHRESULT(r.dxcCompiler.UnsafeGetValue()->Compile(
                               &dxcBuffer, arguments.data(), static_cast<uint32_t>(arguments.size()),
@@ -182,7 +207,9 @@ ResultOrError<ComPtr<IDxcBlob>> CompileShaderDXC(const d3d::D3DBytecodeCompilati
 
     ComPtr<IDxcBlob> compiledShader;
     DAWN_TRY(CheckHRESULT(result->GetResult(&compiledShader), "DXC get result"));
-    return std::move(compiledShader);
+    Blob dxil = CreateBlob(std::move(compiledShader));
+    device->StoreCachedBlob(key, dxil);
+    return std::move(dxil);
 }
 
 ResultOrError<ComPtr<ID3DBlob>> CompileShaderFXC(const d3d::D3DBytecodeCompilationRequest& r,
@@ -376,6 +403,7 @@ std::string CompileFlagsToString(uint32_t compileFlags) {
 
 ResultOrUnknownError<CompiledShader> CompileShader(d3d::D3DCompilationRequest r) {
     CompiledShader compiledShader;
+    auto* device = r.hlsl.inputProgram.UnsafeGetValue()->GetDevice();
     bool dumpShadersOnFailure = r.hlsl.dumpShaders || r.hlsl.dumpShadersOnFailure;
     // Compile the source shader to HLSL.
     DAWN_TRY(TranslateToHLSL(std::move(r.hlsl), r.tracePlatform, &compiledShader));
@@ -383,16 +411,14 @@ ResultOrUnknownError<CompiledShader> CompileShader(d3d::D3DCompilationRequest r)
     switch (r.bytecode.compiler) {
         case d3d::Compiler::DXC: {
             TRACE_EVENT(DAWN_TRACE_CATEGORY(), "CompileShaderDXC");
-            ComPtr<IDxcBlob> compiledDXCShader;
             const wchar_t* hlslVersion =
                 (r.hlsl.tintOptions.compiler == tint::hlsl::writer::Options::Compiler::kDXC_2018)
                     ? L"2018"
                     : L"2021";
             DAWN_TRY_ASSIGN(
-                compiledDXCShader,
-                CompileShaderDXC(r.bytecode, r.hlsl.tintOptions.remapped_entry_point_name,
+                compiledShader.shaderBlob,
+                CompileShaderDXC(device, r.bytecode, r.hlsl.tintOptions.remapped_entry_point_name,
                                  compiledShader.hlslSource, hlslVersion, dumpShadersOnFailure));
-            compiledShader.shaderBlob = CreateBlob(std::move(compiledDXCShader));
             break;
         }
         case d3d::Compiler::FXC: {
